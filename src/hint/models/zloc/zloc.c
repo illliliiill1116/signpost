@@ -43,6 +43,16 @@ static uint64_t tree_bytes(const zloc_tab_t *tab)
     return n;
 }
 
+void hint_zloc_stats(hint_zloc_t *h, hint_stats_t *st)
+{
+    ebr_enter();                                            /* the tables it walks may be retired meanwhile */
+    zloc_tab_t *top = __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE);
+    st->bytes = top ? tree_bytes(top) : 0;
+    ebr_exit();
+    st->rebuilds = h->rebuilds;
+    st->repairs  = h->repairs + h->refits + h->relays + h->deepened;
+}
+
 static int push(void ***v, size_t *n, size_t *cap, void *p)
 {
     if (*n == *cap) {
@@ -127,9 +137,6 @@ static zloc_tab_t *zb_table(zloc_build_t *b, uint64_t base, uint64_t last, size_
     tab->off   = depth ? 0 : b->lens->off;
     if (!depth) memcpy((zloc_lens_t *)zloc_lens(tab), b->lens, sizeof *b->lens);
     tab->pre   = hent_make(base, shift, idx_of(pre), 0, 0);
-    b->bytes += bytes;
-    b->tables++;
-    if (depth > b->max_depth) b->max_depth = depth;
     b->st[b->sp++] = (zloc_frame_t){.tab = tab, .b = 0, .from = lo, .to = hi};
     if (!b->root) b->root = tab;
     return tab;
@@ -310,10 +317,8 @@ void hint_zloc_on_split(hint_zloc_t *h, const hint_split_t *ev)
     }
 
     /* the seed when there is nothing yet; once the tree has doubled since the top table was fitted, a fit relay */
-    if (!tab) {
-        if (leaves >= SP_ZLOC_MIN_LEAVES && !SP_RD(h->want)) { SP_WR(h->want, 1); SP_WR(h->duty, 1); }
-    } else if (leaves > 2 * __atomic_load_n(&h->built_leaves, __ATOMIC_RELAXED) + 16 && !SP_RD(h->grow)) {
-        SP_WR(h->grow, 1);
+    if (!SP_RD(h->refit) && (tab ? leaves > 2 * __atomic_load_n(&h->built_leaves, __ATOMIC_RELAXED) + 16 : leaves >= SP_ZLOC_MIN_LEAVES)) {
+        SP_WR(h->refit, 1);
         SP_WR(h->duty, 1);
     }
 }
@@ -403,13 +408,8 @@ static int fit_bucket(hint_zloc_t *h, const zloc_tab_t *top, zloc_tab_t *tab, ui
     uint64_t e;
     if (!sub || zb_step(&b, &budget) != 1 || !hent_make_sub(sub, &e)) goto out;
     if (__atomic_compare_exchange_n(&tab->e[bk], &old, e, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-        __atomic_fetch_add(&h->bytes, b.bytes, __ATOMIC_RELAXED);
-        __atomic_fetch_add(&h->tables, b.tables, __ATOMIC_RELAXED);
-        if (b.max_depth > SP_RD(h->max_depth)) SP_WR(h->max_depth, b.max_depth);   /* statistic: a lost update is harmless */
         if (hent_is_sub(old)) {
-            zloc_tab_t *gone = hent_sub_ptr(old);
-            __atomic_fetch_sub(&h->bytes, tree_bytes(gone), __ATOMIC_RELAXED);
-            retire_tree(gone);
+            retire_tree(hent_sub_ptr(old));
             __atomic_fetch_add(&h->refits, 1, __ATOMIC_RELAXED);
         } else {
             __atomic_fetch_add(&h->deepened, 1, __ATOMIC_RELAXED);
@@ -460,7 +460,6 @@ static int copy_dst(zloc_relay_t *r)
     memcpy((zloc_lens_t *)zloc_lens(d), zloc_lens(src), sizeof(zloc_lens_t));
     d->bad = 0;
     r->dst = d;
-    r->bytes = bytes;
     return 1;
 }
 
@@ -509,10 +508,8 @@ static void copy_step(hint_zloc_t *h, struct sp *t, long budget)
     zloc_tab_t *exp = src;
     if (!__atomic_compare_exchange_n(&h->cur, &exp, dst, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { hint_zloc_relay_abandon(h); return; }
     /* readers that still hold src go on through it; the sub-tables it shares with dst outlive it */
-    uint64_t gone = tab_bytes(src->nb, 0);
     retire_alone(src);
-    for (size_t i = 0; i < r->ntrees; i++) { gone += tree_bytes(r->trees[i]); retire_tree(r->trees[i]); }
-    __atomic_fetch_add(&h->bytes, r->bytes - gone, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < r->ntrees; i++) retire_tree(r->trees[i]);
     __atomic_fetch_add(&h->relays, 1, __ATOMIC_RELAXED);
     r->dst = NULL;                                          /* published */
     hint_zloc_relay_abandon(h);
@@ -638,9 +635,6 @@ static void fit_publish(hint_zloc_t *h)
         if (__atomic_compare_exchange_n(&h->cur, &exp, b->root, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
             ok = 1;
             if (exp) retire_tree(exp);
-            __atomic_store_n(&h->bytes, b->bytes, __ATOMIC_RELAXED);
-            __atomic_store_n(&h->tables, b->tables, __ATOMIC_RELAXED);
-            __atomic_store_n(&h->max_depth, b->max_depth, __ATOMIC_RELAXED);
             __atomic_store_n(&h->leaves, b->n, __ATOMIC_RELAXED);         /* a recount; events in flight make it approximate */
             __atomic_store_n(&h->built_leaves, b->n, __ATOMIC_RELAXED);
         }
@@ -653,16 +647,11 @@ static void fit_publish(hint_zloc_t *h)
                 __atomic_compare_exchange_n(slot, &old, e, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
                 ok = 1;
                 if (hent_is_sub(old)) {
-                    zloc_tab_t *gone = hent_sub_ptr(old);
-                    __atomic_fetch_sub(&h->bytes, tree_bytes(gone), __ATOMIC_RELAXED);
-                    retire_tree(gone);
+                    retire_tree(hent_sub_ptr(old));
                     __atomic_fetch_add(&h->refits, 1, __ATOMIC_RELAXED);
                 } else {
                     __atomic_fetch_add(&h->deepened, 1, __ATOMIC_RELAXED);
                 }
-                __atomic_fetch_add(&h->bytes, b->bytes, __ATOMIC_RELAXED);
-                __atomic_fetch_add(&h->tables, b->tables, __ATOMIC_RELAXED);
-                if (b->max_depth > SP_RD(h->max_depth)) SP_WR(h->max_depth, b->max_depth);
             }
         }
     }
@@ -739,7 +728,7 @@ int hint_zloc_build(hint_zloc_t *h, struct sp *t)
     if (h->relay.kind) hint_zloc_relay_abandon(h);
     if (__atomic_load_n(&h->cur, __ATOMIC_ACQUIRE) == before) return -1;
     __atomic_fetch_add(&h->rebuilds, 1, __ATOMIC_RELAXED);
-    SP_WR(h->want, 0);
+    SP_WR(h->refit, 0);
     return 0;
 }
 
@@ -784,17 +773,16 @@ static void duty(hint_zloc_t *h, struct sp *t)
 {
     zloc_tab_t *top = __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE);
     zloc_relay_t *r = &h->relay;
-    if (!top) {
-        if (SP_RD(h->want)) { SP_WR(h->want, 0); hint_zloc_build(h, t); }
-    } else if (r->kind == ZLOC_COPY) {
+    if (r->kind == ZLOC_COPY) {
         copy_step(h, t, SP_ZLOC_RELAY_STEP);
     } else if (r->kind == ZLOC_FIT) {
         fit_step(h, t, SP_ZLOC_RELAY_STEP);
-    } else if (SP_RD(h->grow)) {
-        SP_WR(h->grow, 0);
-        if (SP_RD(h->leaves) > 2 * SP_RD(h->built_leaves) + 16) fit_start(h, 1, 0, 0, 0, 0, 0);
+    } else if (SP_RD(h->refit)) {
+        SP_WR(h->refit, 0);
+        if (!top) hint_zloc_build(h, t);                    /* the seed: small, in one go */
+        else if (SP_RD(h->leaves) > 2 * SP_RD(h->built_leaves) + 16) fit_start(h, 1, 0, 0, 0, 0, 0);   /* not done meanwhile */
     }
-    SP_WR(h->duty, (uint32_t)(!h->cur ? SP_RD(h->want) : r->kind != ZLOC_IDLE || SP_RD(h->grow)));
+    SP_WR(h->duty, (uint32_t)(r->kind != ZLOC_IDLE || SP_RD(h->refit)));
 }
 
 void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const hint_obs_t *o)

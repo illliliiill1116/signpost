@@ -152,7 +152,6 @@ typedef struct {
     zloc_tab_t   *root;
     void        **made;  /* every table allocated, so that a partial build can be dropped */
     size_t        nmade, cap_made;
-    uint64_t      bytes, tables, max_depth;
 } zloc_build_t;
 
 enum { ZLOC_IDLE, ZLOC_COPY, ZLOC_FIT };
@@ -171,7 +170,6 @@ typedef struct {
     int         seek;    /* off is still being sought */
     void      **trees;   /* sub-tables of dropped buckets: retired at publish */
     size_t      ntrees, cap_trees;
-    uint64_t    bytes;
     /* fit */
     int         whole;   /* the whole tree (replaces the top table); else bucket [rs, re) of a table at depth pd, width 2^psh */
     uint64_t    rs, re;
@@ -189,10 +187,9 @@ typedef struct {
 typedef struct {
     zloc_tab_t *cur;     /* the top table; NULL until the seed; release store / acquire load */
     uint32_t    duty;    /* something to do for sampled operations (seed, relay): read by every feedback */
-    uint32_t    want;    /* the seed is wanted (set by on_split) */
-    uint32_t    grow;    /* the tree has doubled since the top table was fitted */
+    uint32_t    refit;   /* a whole-tree fit is wanted (on_split): the seed, or the tree has doubled since the last */
     uint32_t    frozen;  /* tests: no repairs and no relays, so on_split / on_unlink can be judged alone */
-    char        pad[SP_CACHE_LINE - sizeof(void *) - 16];
+    char        pad[SP_CACHE_LINE - sizeof(void *) - 12];
     uint32_t    building;/* single flight; a line of its own: trying it must not take the line land() reads */
     char        pad2[SP_CACHE_LINE - 4];
     uint64_t    leaves;      /* leaves in the tree, kept by on_split / on_unlink */
@@ -202,9 +199,6 @@ typedef struct {
     uint64_t    deepened;    /* tables grown by feedback */
     uint64_t    refits, relays;
     uint64_t    rng;         /* sampling (shared, racy: only its spread matters) */
-    uint64_t    bytes;       /* memory held by cur and everything below it */
-    uint64_t    tables;
-    uint64_t    max_depth;
     zloc_relay_t relay;
 } hint_zloc_t;
 
@@ -264,12 +258,7 @@ static inline node_t *hint_zloc_land(hint_zloc_t *h, sp_key_t key)
     return zloc_land_at(tab, sp_key_proj(key));
 }
 
-static inline void hint_zloc_stats(hint_zloc_t *h, hint_stats_t *st)
-{
-    st->bytes    = h->bytes;
-    st->rebuilds = h->rebuilds;
-    st->repairs  = h->repairs + h->refits + h->relays + h->deepened;
-}
+void hint_zloc_stats(hint_zloc_t *h, hint_stats_t *st);   /* walks the hierarchy for its size: not for hot paths */
 
 void hint_zloc_on_split(hint_zloc_t *h, const hint_split_t *ev);
 void hint_zloc_on_unlink(hint_zloc_t *h, const hint_unlink_t *ev);

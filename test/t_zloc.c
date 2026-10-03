@@ -93,8 +93,10 @@ static census_t check_model(sp_t *t, int strict, int dense, const char *phase)
     g_top = top;
     check_tab(t, top, top->base, top->base + (top->nb << top->shift), 0, 1, strict, &c);
     if (dense) CHECK(c.named > c.entries / 4, "%s: the tables name almost nothing (%zu of %zu entries)", phase, c.named, c.entries);
-    if (!h->relay.kind) CHECK(c.bytes == h->bytes, "%s: %llu bytes counted, %llu in the tables", phase,
-                             (unsigned long long)h->bytes, (unsigned long long)c.bytes);
+    hint_stats_t st;
+    hint_zloc_stats(h, &st);
+    CHECK(c.bytes == st.bytes, "%s: %llu bytes reported, %llu in the tables", phase,
+          (unsigned long long)st.bytes, (unsigned long long)c.bytes);
     printf("  %-14s leaves=%-6llu tables=%-5zu subs=%-5zu entries=%-7zu depth=%u | builds=%llu relays=%llu refits=%llu deepened=%llu%s\n",
            phase, (unsigned long long)h->leaves, c.tables, c.subs, c.entries, c.depth, (unsigned long long)h->rebuilds,
            (unsigned long long)h->relays, (unsigned long long)h->refits, (unsigned long long)h->deepened,
