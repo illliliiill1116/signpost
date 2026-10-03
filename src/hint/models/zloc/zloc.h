@@ -32,8 +32,9 @@
  *   on_split / on_unlink  as zoom: locks held, rewrite at most SP_ZLOC_SET_CAP leaf-pair entries.
  *   repair                a landing that needed hops or was rejected: one CAS on the entry that served it.
  *   deepen                a landing that needed 2+ steps or gave up in a leaf-pair bucket: the bucket
- *                         becomes a table fitted to the leaves that start in it, walked from the entry's
- *                         leaf. More than SP_ZLOC_DEEPEN_CAP of them: a fit relay instead.
+ *                         becomes a table fitted to the leaves that start in it, by the fit relay's own
+ *                         code (below) run at once; more than about SP_ZLOC_DEEPEN_CAP leaves, and the rest
+ *                         goes on as the relay.
  *   refit                 bad landings of a sub-table (keys above its fitted range) are counted, one in
  *                         four (reader sampling); at a quarter of its bucket count, the sub-table is fitted
  *                         again to the leaves of its parent bucket: at once if it is small, else by relay.

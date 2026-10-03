@@ -365,73 +365,22 @@ static void repair(hint_zloc_t *h, struct sp *t, zloc_tab_t *top, sp_key_t key, 
         __atomic_fetch_add(&h->repairs, 1, __ATOMIC_RELAXED);
 }
 
-/* ---- fitting one bucket at once (small) ---- */
-
 static uint64_t bucket_end(uint64_t s, unsigned shift)
 {
     return shift >= 63 || s + ((uint64_t)1 << shift) < s ? UINT64_MAX : s + ((uint64_t)1 << shift);
 }
 
-/*
- * (Re)fit the bucket [s, s + 2^tab->shift) of `tab`, whose entry is `old` (a leaf pair: deepen; a sub-table:
- * refit): list the leaves that start inside the bucket by walking right from `from`, a leaf with lo <= s
- * (sp_node_read: anything odd just stops the walk), build a table fitted to them with a quarter of headroom
- * above the last one, and CAS it over the entry; a replaced sub-table goes through EBR. Returns 1, having
- * changed nothing, when more than SP_ZLOC_DEEPEN_CAP leaves start in the bucket: that is a fit relay's job.
- */
-static int fit_bucket(hint_zloc_t *h, const zloc_tab_t *top, zloc_tab_t *tab, uint64_t bk, uint64_t s, uint64_t old, node_t *from, struct sp *t)
-{
-    if (tab->depth >= SP_ZLOC_MAXDEPTH || !from) return 0;
-    uint64_t end = bucket_end(s, tab->shift);
-    zloc_build_t b = {0};
-    node_t *n = from;
-    hint_node_t ni;
-    for (unsigned hops = 0;; hops++) {                                          /* the leaf that holds s */
-        if (!sp_node_read(t, n, &ni) || ni.level != 0 || zloc_proj(top, ni.lo) > s) return 0;
-        if (hops == 64 || !ni.next || zloc_proj(top, ni.hi) > s) break;
-        n = ni.next;
-    }
-    if (zb_fence(&b, n, ni.lo, 0)) goto out;
-    for (n = ni.next; n; n = ni.next) {
-        if (b.n == SP_ZLOC_DEEPEN_CAP + 1) { zb_drop(&b, 0); return 1; }
-        if (!sp_node_read(t, n, &ni) || ni.level != 0) break;
-        uint64_t lo = zloc_proj(top, ni.lo);
-        if (lo >= end || lo <= (b.n > 1 ? b.fp[b.n - 1] : s)) break;
-        if (zb_fence(&b, n, ni.lo, lo)) goto out;
-    }
-    if (b.n - 1 < SP_ZLOC_T || b.fp[b.n - 1] <= b.fp[1]) goto out;
-
-    uint64_t last = b.fp[b.n - 1], room = (last - b.fp[1]) / 4;                 /* headroom for growth at the end */
-    last = end - 1 - last < room ? end - 1 : last + room;
-    zloc_tab_t *sub = zb_table(&b, b.fp[1], last, b.n - 1, b.f[0].leaf, tab->depth + 1, 1, b.n);
-    long budget = __LONG_MAX__;
-    uint64_t e;
-    if (!sub || zb_step(&b, &budget) != 1 || !hent_make_sub(sub, &e)) goto out;
-    if (__atomic_compare_exchange_n(&tab->e[bk], &old, e, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-        if (hent_is_sub(old)) {
-            retire_tree(hent_sub_ptr(old));
-            __atomic_fetch_add(&h->refits, 1, __ATOMIC_RELAXED);
-        } else {
-            __atomic_fetch_add(&h->deepened, 1, __ATOMIC_RELAXED);
-        }
-        zb_drop(&b, 1);
-        return 0;
-    }
-out:
-    zb_drop(&b, 0);
-    return 0;
-}
-
 /* ---- relays ---- */
 
-void hint_zloc_relay_abandon(hint_zloc_t *h)
+static void relay_drop(zloc_relay_t *r)
 {
-    zloc_relay_t *r = &h->relay;
     if (r->kind == ZLOC_COPY) free(r->dst);                 /* alone: the sub-tables it holds still belong to src */
     zb_drop(&r->b, 0);
     free(r->trees);
     memset(r, 0, sizeof *r);
 }
+
+void hint_zloc_relay_abandon(hint_zloc_t *h) { relay_drop(&h->relay); }
 
 /* a leaf this entry of bucket [s, end) names holds keys there (a sub-table: some did when it was fitted). A node
    that died and was used again elsewhere does not count: it must still overlap the bucket. */
@@ -516,12 +465,12 @@ static void copy_step(hint_zloc_t *h, struct sp *t, long budget)
 }
 
 /*
- * Fit the whole tree (whole: replaces the top table), or the bucket [rs, re) of a table at depth pd and
- * width 2^psh whose entry is `was` if a sub-table (else 0). Holding h->building, no relay running.
+ * A fit in r of the whole tree (whole: replaces the top table), or of the bucket [rs, re) of a table at
+ * depth pd and width 2^psh whose entry is `was` if a sub-table (else 0). Holding h->building; r is
+ * h->relay (no relay running) or a fit made at once (fit_bucket).
  */
-static void fit_start(hint_zloc_t *h, int whole, uint64_t rs, uint64_t re, unsigned pd, unsigned psh, uint64_t was)
+static void fit_init(hint_zloc_t *h, zloc_relay_t *r, int whole, uint64_t rs, uint64_t re, unsigned pd, unsigned psh, uint64_t was)
 {
-    zloc_relay_t *r = &h->relay;
     memset(r, 0, sizeof *r);
     r->kind = ZLOC_FIT;
     r->whole = whole;
@@ -541,6 +490,12 @@ static void fit_start(hint_zloc_t *h, int whole, uint64_t rs, uint64_t re, unsig
         r->b.fp = malloc(cap * sizeof *r->b.fp);
         r->b.cap = r->b.f && r->b.fp ? cap : 0;
     }
+}
+
+/* the same as the relay: sampled operations take steps */
+static void fit_start(hint_zloc_t *h, int whole, uint64_t rs, uint64_t re, unsigned pd, unsigned psh, uint64_t was)
+{
+    fit_init(h, &h->relay, whole, rs, re, pd, psh, was);
     SP_WR(h->duty, 1);
 }
 
@@ -556,9 +511,8 @@ static int fit_target(const hint_zloc_t *h, uint64_t s, unsigned depth)
  * still start at r->resume), else from a fresh descent. 1: done; 0: more (or a node was being written: the
  * next step tries again); -1: out of memory or no level 1. Costs: a fence 4 units, a descent 64.
  */
-static int fit_walk(hint_zloc_t *h, struct sp *t, long *budget)
+static int fit_walk(zloc_relay_t *r, struct sp *t, long *budget)
 {
-    zloc_relay_t *r = &h->relay;
     zloc_build_t *b = &r->b;
     hint_fence_t kids[SP_CAP];
     hint_node_t self;
@@ -594,9 +548,8 @@ static int fit_walk(hint_zloc_t *h, struct sp *t, long *budget)
 }
 
 /* the tables' geometry, once the leaves are known: -1 if there is nothing to fit */
-static int fit_setup(hint_zloc_t *h)
+static int fit_setup(zloc_relay_t *r)
 {
-    zloc_relay_t *r = &h->relay;
     zloc_build_t *b = &r->b;
     if (r->whole) {
         uint64_t base = r->kmin, kmax = r->kmax;
@@ -625,9 +578,8 @@ static uint64_t *find_slot(zloc_tab_t *tab, uint64_t s, unsigned depth, unsigned
     return NULL;
 }
 
-static void fit_publish(hint_zloc_t *h)
+static void fit_publish(hint_zloc_t *h, zloc_relay_t *r)
 {
-    zloc_relay_t *r = &h->relay;
     zloc_build_t *b = &r->b;
     int ok = 0;
     if (r->whole) {
@@ -655,16 +607,14 @@ static void fit_publish(hint_zloc_t *h)
             }
         }
     }
-    if (!ok) { hint_zloc_relay_abandon(h); return; }
-    __atomic_fetch_add(&h->relays, 1, __ATOMIC_RELAXED);
-    zb_drop(b, 1);                                          /* the tables are the hierarchy's now */
-    hint_zloc_relay_abandon(h);
+    if (ok && r == &h->relay) __atomic_fetch_add(&h->relays, 1, __ATOMIC_RELAXED);
+    if (ok) zb_drop(b, 1);                                  /* the tables are the hierarchy's now */
+    relay_drop(r);
 }
 
 /* a share of a fit relay, about `budget` units; returns 1 if it made progress */
-static int fit_step(hint_zloc_t *h, struct sp *t, long budget)
+static int fit_step(hint_zloc_t *h, zloc_relay_t *r, struct sp *t, long budget)
 {
-    zloc_relay_t *r = &h->relay;
     zloc_build_t *b = &r->b;
     long start = budget;
     while (budget > 0 && r->kind == ZLOC_FIT) {
@@ -677,19 +627,19 @@ static int fit_step(hint_zloc_t *h, struct sp *t, long budget)
             break;
         case ZLOC_WALK: {
             size_t had = b->n;
-            int rc = fit_walk(h, t, &budget);
-            if (rc < 0) { hint_zloc_relay_abandon(h); return 1; }
+            int rc = fit_walk(r, t, &budget);
+            if (rc < 0) { relay_drop(r); return 1; }
             if (!rc) return b->n != had;
-            if (!b->n) { hint_zloc_relay_abandon(h); return 1; }
+            if (!b->n) { relay_drop(r); return 1; }
             r->phase = r->whole ? ZLOC_KMIN : ZLOC_BUILD;
             r->at = 0;
-            if (!r->whole && fit_setup(h)) { hint_zloc_relay_abandon(h); return 1; }
+            if (!r->whole && fit_setup(r)) { relay_drop(r); return 1; }
             break;
         }
         case ZLOC_KMIN:                                     /* the first leaf that holds keys (below a window: many do not) */
             for (; r->at < b->n && budget > 0; r->at++, budget -= 64)
                 if (sp_node_read(t, b->f[r->at].leaf, &nn) && nn.level == 0 && nn.num) break;
-            if (r->at == b->n) { hint_zloc_relay_abandon(h); return 1; }  /* no keys at all */
+            if (r->at == b->n) { relay_drop(r); return 1; }  /* no keys at all */
             if (budget <= 0) break;
             r->kmin = zloc_proj_l(&r->lens, nn.first);
             r->phase = ZLOC_KMAX;
@@ -705,12 +655,12 @@ static int fit_step(hint_zloc_t *h, struct sp *t, long budget)
                 else break;
             }
             r->phase = ZLOC_BUILD;
-            if (fit_setup(h)) { hint_zloc_relay_abandon(h); return 1; }
+            if (fit_setup(r)) { relay_drop(r); return 1; }
             break;
         case ZLOC_BUILD: {
             int rc = zb_step(b, &budget);
-            if (rc < 0) { hint_zloc_relay_abandon(h); return 1; }
-            if (rc) fit_publish(h);
+            if (rc < 0) { relay_drop(r); return 1; }
+            if (rc) fit_publish(h, r);
             break;
         }
         }
@@ -724,12 +674,38 @@ int hint_zloc_build(hint_zloc_t *h, struct sp *t)
     hint_zloc_relay_abandon(h);
     fit_start(h, 1, 0, 0, 0, 0, 0);
     for (int idle = 0; h->relay.kind == ZLOC_FIT && idle < 1000; )
-        idle = fit_step(h, t, __LONG_MAX__ / 2) ? 0 : idle + 1;    /* a node being written: try again */
+        idle = fit_step(h, &h->relay, t, __LONG_MAX__ / 2) ? 0 : idle + 1;    /* a node being written: try again */
     if (h->relay.kind) hint_zloc_relay_abandon(h);
     if (__atomic_load_n(&h->cur, __ATOMIC_ACQUIRE) == before) return -1;
     __atomic_fetch_add(&h->rebuilds, 1, __ATOMIC_RELAXED);
     SP_WR(h->refit, 0);
     return 0;
+}
+
+/* the work a fit done at once may take: SP_ZLOC_DEEPEN_CAP leaves (walked at ~4 units each, then ~2 buckets of ~3) */
+#define SP_ZLOC_FIT_NOW (12L * SP_ZLOC_DEEPEN_CAP)
+
+/*
+ * Fit the bucket starting at s of a table at depth `depth` and width 2^shift (a crowded leaf pair: deepen;
+ * a sub-table `was` outgrown: refit). Done at once, as far as SP_ZLOC_FIT_NOW units take it; a fit that
+ * needs more (or `big`, known to) goes on as the relay, if none is running. Holding h->building.
+ */
+static void fit_bucket(hint_zloc_t *h, struct sp *t, uint64_t s, unsigned depth, unsigned shift, uint64_t was, int big)
+{
+    if (depth >= SP_ZLOC_MAXDEPTH) return;
+    uint64_t end = bucket_end(s, shift);
+    if (!big) {
+        zloc_relay_t L;
+        fit_init(h, &L, 0, s, end, depth, shift, was);
+        fit_step(h, &L, t, SP_ZLOC_FIT_NOW);
+        if (L.kind == ZLOC_IDLE) return;                    /* published, or nothing to fit */
+        if (h->relay.kind != ZLOC_IDLE) { relay_drop(&L); return; }
+        h->relay = L;                                       /* the rest by relay */
+        h->relay.b.lens = &h->relay.lens;
+        SP_WR(h->duty, 1);
+        return;
+    }
+    if (h->relay.kind == ZLOC_IDLE) fit_start(h, 0, s, end, depth, shift, was);
 }
 
 /* ---- feedback (outside locks) ---- */
@@ -776,7 +752,7 @@ static void duty(hint_zloc_t *h, struct sp *t)
     if (r->kind == ZLOC_COPY) {
         copy_step(h, t, SP_ZLOC_RELAY_STEP);
     } else if (r->kind == ZLOC_FIT) {
-        fit_step(h, t, SP_ZLOC_RELAY_STEP);
+        fit_step(h, &h->relay, t, SP_ZLOC_RELAY_STEP);
     } else if (SP_RD(h->refit)) {
         SP_WR(h->refit, 0);
         if (!top) hint_zloc_build(h, t);                    /* the seed: small, in one go */
@@ -829,10 +805,7 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
     if (!w.above) {                                         /* a crowded leaf-pair bucket: a table of its own */
         if (lock_struct(h)) {
             if (h->relay.kind != ZLOC_COPY && !fit_target(h, w.s, w.tab->depth)) {   /* a copy moves sub-tables: wait */
-                uint64_t old = SP_RD_ACQ(w.tab->e[w.b]);
-                if (!hent_is_sub(old) && fit_bucket(h, top, w.tab, w.b, w.s, old, node_from_index(hent_e_leaf(old)), t) &&
-                    h->relay.kind == ZLOC_IDLE)
-                    fit_start(h, 0, w.s, bucket_end(w.s, w.tab->shift), w.tab->depth, w.tab->shift, 0);
+                if (!hent_is_sub(SP_RD_ACQ(w.tab->e[w.b]))) fit_bucket(h, t, w.s, w.tab->depth, w.tab->shift, 0, 0);
             }
             unlock_struct(h);
         }
@@ -843,10 +816,7 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
     if (w.par && count_bad(w.tab, r, w.tab->nb / 4 < 8 ? 8 : w.tab->nb / 4) && lock_struct(h)) {
         uint64_t old = SP_RD_ACQ(w.par->e[w.pb]);
         if (h->relay.kind != ZLOC_COPY && hent_is_sub(old) && hent_sub_ptr(old) == w.tab && !fit_target(h, w.ps, w.par->depth)) {
-            int big = w.tab->nb / SP_ZLOC_BPL > SP_ZLOC_DEEPEN_CAP / 2;
-            uint8_t kb[SP_KEY_MAX_LEN];
-            if ((big || fit_bucket(h, top, w.par, w.pb, w.ps, old, sp_node_cover(t, lens_key(zloc_lens(top), w.ps, kb), 0), t)) && h->relay.kind == ZLOC_IDLE)
-                fit_start(h, 0, w.ps, bucket_end(w.ps, w.par->shift), w.par->depth, w.par->shift, old);
+            fit_bucket(h, t, w.ps, w.par->depth, w.par->shift, old, w.tab->nb / SP_ZLOC_BPL > SP_ZLOC_DEEPEN_CAP / 2);
         }
         unlock_struct(h);
     }
