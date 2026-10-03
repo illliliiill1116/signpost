@@ -8,7 +8,13 @@ static inline uint32_t node_cap(const node_t *n, const sp_kfn_t *kf) { return n-
 static inline void node_shift_right(node_t *n, unsigned w, uint32_t pos, uint32_t num)
 {
     slot_t *v = node_slots_w(n, w);
-    if (node_is_leaf(n)) {
+    if (SP_SHIFT_BYTES && node_is_leaf(n)) {
+        char *h = node_heads_w(n, w);
+        if (pos < num) {                                    /* (an append moves nothing: no calls) */
+            memmove(h + (pos + 1) * w, h + pos * w, (num - pos) * w);
+            memmove(&v[pos + 1], &v[pos], (num - pos) * sizeof *v);
+        }
+    } else if (node_is_leaf(n)) {
         NODE_HEADS_AS(n, w, for (uint32_t i = num; i > pos; i--) {
             SP_WR(k[i], k[i - 1]);
             SP_WR_REL(v[i].val, v[i - 1].val);
@@ -26,7 +32,13 @@ static inline void node_shift_right(node_t *n, unsigned w, uint32_t pos, uint32_
 static inline void node_shift_left(node_t *n, unsigned w, uint32_t pos, uint32_t num)
 {
     slot_t *v = node_slots_w(n, w);
-    if (node_is_leaf(n)) {
+    if (SP_SHIFT_BYTES && node_is_leaf(n)) {
+        char *h = node_heads_w(n, w);
+        if (pos + 1 < num) {
+            memmove(h + pos * w, h + (pos + 1) * w, (num - pos - 1) * w);
+            memmove(&v[pos], &v[pos + 1], (num - pos - 1) * sizeof *v);
+        }
+    } else if (node_is_leaf(n)) {
         NODE_HEADS_AS(n, w, for (uint32_t i = pos; i + 1 < num; i++) {
             SP_WR(k[i], k[i + 1]);
             SP_WR_REL(v[i].val, v[i + 1].val);

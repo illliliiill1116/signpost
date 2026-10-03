@@ -25,6 +25,35 @@
 /* ---- exact searches (owner; may read key bytes) ---- */
 
 /*
+ * The heads of a leaf about to be searched, at once: a binary search on a cold leaf then waits for
+ * about one miss, not one per probe. Every other line: the adjacent-line prefetcher brings its pair, and a
+ * prefetch of every line (or of the values the insert shifts as well) cost a hot leaf more than it saved.
+ */
+static inline void node_prefetch_heads(node_t *n, unsigned w, uint32_t num)
+{
+    const char *h = (const char *)node_heads_w(n, w);
+    for (uint32_t off = 0; off < num * w; off += 128) __builtin_prefetch(h + off);
+}
+
+/*
+ * First of a leaf's num heads that is >= kh, its lines fetched at once first. (A branch-free search was
+ * slower: on a cold leaf its loads wait on each other, where a predicted branch loads ahead.)
+ */
+static inline uint32_t node_heads_lb(node_t *n, unsigned w, uint32_t num, uint64_t kh)
+{
+    uint32_t lo = 0, hi = num;
+    node_prefetch_heads(n, w, num);
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        SP_TOUCH((char *)node_heads_w(n, w) + mid * w, w);
+        if (node_hd(n, w, mid) < kh) lo = mid + 1;
+        else                         hi = mid;
+    }
+    return lo;
+}
+
+
+/*
  * Leaf: first position whose key is >= key, in [0, num]; `key` is present iff the result is < num and
  * that entry's key equals it. Also the insertion point. Heads first; among equal heads, whole keys.
  */
@@ -32,13 +61,7 @@ static inline uint32_t node_leaf_lower_bound(node_t *n, sp_key_t key, const sp_k
 {
     const unsigned w = SP_LW(kf);
     uint64_t kh = node_hkey(key, kf ? n->pfx : 0, w);
-    uint32_t lo = 0, hi = n->num;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH((char *)node_heads_w(n, w) + mid * w, w);
-        if (node_hd(n, w, mid) < kh) lo = mid + 1;
-        else                         hi = mid;
-    }
+    uint32_t lo = node_heads_lb(n, w, n->num, kh), hi;
     if (!kf || lo == n->num || node_hd(n, w, lo) != kh) return lo;   /* 8-byte keys: an equal head is the key */
     hi = n->num;
     for (uint32_t a = lo + 1; a < hi; ) {                   /* [lo, hi): the entries with key's head */
@@ -142,29 +165,12 @@ static __attribute__((noinline)) uint32_t node_leaf_lb_rec_(node_t *n, uint64_t 
     return lo;
 }
 
-/*
- * The heads of a leaf an insert is about to search, at once: a binary search on a cold leaf then waits for
- * about one miss, not one per probe. Every other line: the adjacent-line prefetcher brings its pair, and a
- * prefetch of every line (or of the values the insert shifts as well) cost a hot leaf more than it saved.
- */
-static inline void node_prefetch_heads(node_t *n, unsigned w, uint32_t num)
-{
-    const char *h = (const char *)node_heads_w(n, w);
-    for (uint32_t off = 0; off < num * w; off += 128) __builtin_prefetch(h + off);
-}
-
 /* leaf: first position whose key is >= key (see node_leaf_lower_bound), or SP_RESTART */
 static inline uint32_t node_leaf_lower_bound_opt(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf)
 {
     const unsigned w = SP_LW(kf);
     uint64_t kh = node_hkey(key, kf ? SP_RD(n->pfx) : 0, w);
-    uint32_t lo = 0, hi = num;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH((char *)node_heads_w(n, w) + mid * w, w);
-        if (node_hd(n, w, mid) < kh) lo = mid + 1;
-        else                         hi = mid;
-    }
+    uint32_t lo = node_heads_lb(n, w, num, kh);
     if (__builtin_expect(kf != NULL, 0) && lo < num && node_hd(n, w, lo) == kh) return node_leaf_lb_rec_(n, v, num, key, kh, kf, lo);
     return lo;
 }

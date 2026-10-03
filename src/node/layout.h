@@ -67,6 +67,18 @@ _Static_assert(SP_MINCAP >= 8, "SP_NODE_SIZE too small: splits need room");
 _Static_assert(SP_CAP_MAX < ((uint32_t)1 << 16), "node.num / positions assume < 64K entries");
 _Static_assert(SP_MAX_HEIGHT >= 2 && SP_MAX_HEIGHT <= 16, "SP_MAX_HEIGHT out of range");
 
+/*
+ * A leaf's heads, values and tags move as bytes (memmove: wide stores) except under tsan. A store per entry was
+ * a hundred stores per insert, more than the store buffer holds, and the next locked instruction waited
+ * for them all. Lock-free readers may see a head or value half moved: like the vector loads of the tags
+ * (search.h), that is a benign race, and the version they validate discards what they read.
+ */
+#if defined(__SANITIZE_THREAD__)
+#  define SP_SHIFT_BYTES 0
+#else
+#  define SP_SHIFT_BYTES 1
+#endif
+
 /* leaf with w-byte heads: SP_LEAF_TAGB(w) / 8 words, byte i = tag of entry i */
 static inline uint64_t *node_tags(node_t *n, unsigned w) { (void)w; return n->body; }
 static inline void     *node_heads_w(node_t *n, unsigned w) { return (char *)n->body + SP_LEAF_HEADS_OFF(w); }
