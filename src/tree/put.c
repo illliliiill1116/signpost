@@ -19,7 +19,10 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
         num = node_clamp_num(SP_RD(leaf->num), NULL);
         pos   = node_leaf_find_opt(leaf, v, num, key, NULL);   /* an update needs no more; an insert, its position */
         found = pos < num;
-        if (!found) pos = node_leaf_lower_bound_opt(leaf, v, num, key, NULL);
+        if (!found) {
+            node_prefetch_heads(leaf, 8, num);
+            pos = node_leaf_lower_bound_opt(leaf, v, num, key, NULL);
+        }
         if (!vl_valid(&leaf->ctrl, v)) return -1;
         if (!found && num >= SP_CAP) return -2;           /* (8-byte keys) */
         if (!vl_upgrade(&leaf->ctrl, v)) {
@@ -42,6 +45,7 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
             found = 1;
             goto write;
         }
+        node_prefetch_heads(leaf, SP_REC_W, num);
         if (!vl_upgrade(&leaf->ctrl, v)) {
             vl_wait(&leaf->ctrl);
             return -1;

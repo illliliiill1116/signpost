@@ -142,6 +142,17 @@ static __attribute__((noinline)) uint32_t node_leaf_lb_rec_(node_t *n, uint64_t 
     return lo;
 }
 
+/*
+ * The heads of a leaf an insert is about to search, at once: a binary search on a cold leaf then waits for
+ * about one miss, not one per probe. Every other line: the adjacent-line prefetcher brings its pair, and a
+ * prefetch of every line (or of the values the insert shifts as well) cost a hot leaf more than it saved.
+ */
+static inline void node_prefetch_heads(node_t *n, unsigned w, uint32_t num)
+{
+    const char *h = (const char *)node_heads_w(n, w);
+    for (uint32_t off = 0; off < num * w; off += 128) __builtin_prefetch(h + off);
+}
+
 /* leaf: first position whose key is >= key (see node_leaf_lower_bound), or SP_RESTART */
 static inline uint32_t node_leaf_lower_bound_opt(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf)
 {
