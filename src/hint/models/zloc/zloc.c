@@ -682,8 +682,27 @@ int hint_zloc_build(hint_zloc_t *h, struct sp *t)
     return 0;
 }
 
-/* the work a fit done at once may take: SP_ZLOC_DEEPEN_CAP leaves (walked at ~4 units each, then ~2 buckets of ~3) */
-#define SP_ZLOC_FIT_NOW (12L * SP_ZLOC_DEEPEN_CAP)
+/*
+ * Whether SP_ZLOC_T or more leaves start inside the bucket [s, end): read from `from` (the entry's leaf), a few
+ * leaves at most. A bad landing does not always mean a crowded bucket (a stale entry does it too), and a fit
+ * costs a descent and a level-1 node's children before it can tell: this is the cheap way to say no.
+ */
+static int crowded(struct sp *t, const zloc_tab_t *top, uint64_t s, uint64_t end, node_t *n)
+{
+    hint_node_t ni;
+    unsigned hops = 0, in = 0;
+    for (; n; n = ni.next, hops++) {
+        if (hops == 64 + SP_ZLOC_T || !sp_node_read(t, n, &ni) || ni.level != 0) return 0;
+        uint64_t lo = zloc_proj(top, ni.lo);
+        if (hops == 0 && lo > s) return 0;                  /* the entry names a leaf above the bucket: stale */
+        if (lo >= end) return 0;
+        if (lo > s && ++in >= SP_ZLOC_T) return 1;
+    }
+    return 0;
+}
+
+/* the work a fit done at once may take: SP_ZLOC_DEEPEN_CAP leaves, walked at ~4 units each and built at up to ~4 buckets of ~3, with room to spare */
+#define SP_ZLOC_FIT_NOW (32L * SP_ZLOC_DEEPEN_CAP)
 
 /*
  * Fit the bucket starting at s of a table at depth `depth` and width 2^shift (a crowded leaf pair: deepen;
@@ -699,7 +718,9 @@ static void fit_bucket(hint_zloc_t *h, struct sp *t, uint64_t s, unsigned depth,
         fit_init(h, &L, 0, s, end, depth, shift, was);
         fit_step(h, &L, t, SP_ZLOC_FIT_NOW);
         if (L.kind == ZLOC_IDLE) return;                    /* published, or nothing to fit */
-        if (h->relay.kind != ZLOC_IDLE) { relay_drop(&L); return; }
+        /* only a fit that is big goes on as the relay; one that stopped at a node being written (a hot end of the
+           tree) is dropped: handing it on keeps every thread's sampled operations at the relay's lock */
+        if (h->relay.kind != ZLOC_IDLE || L.b.n < SP_ZLOC_DEEPEN_CAP / 2) { relay_drop(&L); return; }
         h->relay = L;                                       /* the rest by relay */
         h->relay.b.lens = &h->relay.lens;
         SP_WR(h->duty, 1);
@@ -805,7 +826,9 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
     if (!w.above) {                                         /* a crowded leaf-pair bucket: a table of its own */
         if (lock_struct(h)) {
             if (h->relay.kind != ZLOC_COPY && !fit_target(h, w.s, w.tab->depth)) {   /* a copy moves sub-tables: wait */
-                if (!hent_is_sub(SP_RD_ACQ(w.tab->e[w.b]))) fit_bucket(h, t, w.s, w.tab->depth, w.tab->shift, 0, 0);
+                uint64_t old = SP_RD_ACQ(w.tab->e[w.b]);
+                if (!hent_is_sub(old) && crowded(t, top, w.s, bucket_end(w.s, w.tab->shift), node_from_index(hent_e_leaf(old))))
+                    fit_bucket(h, t, w.s, w.tab->depth, w.tab->shift, 0, 0);
             }
             unlock_struct(h);
         }
