@@ -107,8 +107,6 @@ typedef struct {
 } mem_stats_t;
 void mem_stats(mem_stats_t *st);
 
-#if SP_FEAT_EBR
-
 /* one per thread, on its own cache line. state: 0 = outside an operation, else (epoch << 1) | 1 */
 typedef struct {
     uint64_t state;
@@ -141,10 +139,5 @@ static inline void ebr_exit(void)
 {
     __atomic_store_n(&ebr_my_slot->state, 0, __ATOMIC_RELEASE);
 }
-
-#else
-static inline void ebr_enter(void) {}
-static inline void ebr_exit(void) {}
-#endif
 
 #endif

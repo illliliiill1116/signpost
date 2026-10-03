@@ -24,20 +24,12 @@ static void free_alone(void *p) { free(p); }               /* a table whose sub-
 
 static void retire_alone(void *p)
 {
-#if SP_FEAT_EBR
     ebr_retire(p, free_alone);
-#else
-    free(p);
-#endif
 }
 
 static void retire_tree(zloc_tab_t *tab)
 {
-#if SP_FEAT_EBR
     ebr_retire(tab, hint_zloc_free_tree);
-#else
-    hint_zloc_free_tree(tab);
-#endif
 }
 
 /* bytes of a table and everything below it */
@@ -175,7 +167,6 @@ static int zb_step(zloc_build_t *b, long *budget)
 }
 
 /* ---- maintenance ---- */
-
 
 /*
  * The leaf-pair entry that serves projected key kp, the way hint_zloc_land finds it: the
@@ -368,7 +359,6 @@ static void repair(hint_zloc_t *h, struct sp *t, zloc_tab_t *top, sp_key_t key, 
     if (nw != old && __atomic_compare_exchange_n(&tab->e[b], &old, nw, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         __atomic_fetch_add(&h->repairs, 1, __ATOMIC_RELAXED);
 }
-
 
 /* ---- fitting one bucket at once (small) ---- */
 

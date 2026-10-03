@@ -17,15 +17,9 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
     int      found;
     if (!kf) {
         num = node_clamp_num(SP_RD(leaf->num), NULL);
-#if SP_FEAT_LEAF_TAGS
         pos   = node_leaf_find_opt(leaf, v, num, key, NULL);   /* an update needs no more; an insert, its position */
         found = pos < num;
         if (!found) pos = node_leaf_lower_bound_opt(leaf, v, num, key, NULL);
-#else
-        pos = node_leaf_lower_bound_opt(leaf, v, num, key, NULL);
-        if (pos < num) SP_TOUCH(&node_heads(leaf)[pos], 8);
-        found = pos < num && SP_RD(node_heads(leaf)[pos]) == key.h;
-#endif
         if (!vl_valid(&leaf->ctrl, v)) return -1;
         if (!found && num >= SP_CAP) return -2;           /* (8-byte keys) */
         if (!vl_upgrade(&leaf->ctrl, v)) {
@@ -34,7 +28,6 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
         }
         /* the version is what we read: `pos` and `found` are exact, nothing to search again */
     } else {
-#if SP_FEAT_LEAF_TAGS
         /* an update: found optimistically, as by a get (records are read after validating), then locked
          * with that version, which makes it exact; holding the lock over a record miss is what serializes
          * updates of a hot leaf. An insert still searches under the lock. */
@@ -49,7 +42,6 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
             found = 1;
             goto write;
         }
-#endif
         if (!vl_upgrade(&leaf->ctrl, v)) {
             vl_wait(&leaf->ctrl);
             return -1;
@@ -63,18 +55,18 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
             return -2;
         }
     }
-#if SP_FEAT_LEAF_TAGS
 write:
-#endif
     SP_ASSERT(node_covers(leaf, key));
     if (found) {
         SP_TOUCH(&node_vals(leaf, kf)[pos], sizeof(slot_t));
         if (old) *old = node_vals(leaf, kf)[pos].val;     /* the replaced value (its record: sp_retire) */
         SP_WR_REL(node_vals(leaf, kf)[pos].val, val);
-#if SP_FEAT_QUIET_UPDATE
-        vl_abort(&leaf->ctrl, v);                     /* only the value changed: readers need not restart (config.h) */
+        /* A quiet update: only the value changed, one atomic store, so the version goes back as it was and
+         * optimistic readers of the leaf (which see the value old or new) are not sent back. Under a skewed
+         * update-heavy load every update of a hot leaf would otherwise restart all its readers (Masstree
+         * updates values the same way). */
+        vl_abort(&leaf->ctrl, v);
         return 0;
-#endif
     } else
         node_insert_at(leaf, pos, key, (slot_t){.val = val}, kf);
     vl_unlock(&leaf->ctrl);

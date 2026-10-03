@@ -155,7 +155,7 @@ static inline void vl_unlock(vlock_t *l)
  * validated across the lock/abort window saw nothing change, and they would be
  * right. Saves needless restarts when a multi-node lock attempt fails half way.
  * The one modification allowed: single atomic stores that change no key, count
- * or position (a quiet update of a value, config.h SP_FEAT_QUIET_UPDATE); a
+ * or position (a quiet update of a value, put.c); a
  * reader sees each such word old or new, and everything else as it was.
  */
 static inline void vl_abort(vlock_t *l, uint64_t v)

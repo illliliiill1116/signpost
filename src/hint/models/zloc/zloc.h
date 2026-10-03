@@ -286,7 +286,7 @@ static inline void hint_zloc_feedback(hint_zloc_t *h, struct sp *t, sp_key_t key
  * Fit the whole hierarchy to the leaves in one go (zloc.c): the seed, and tests. 0 on success; -1 if
  * there is nothing to index or memory ran out (the old hierarchy is kept). Call it from inside an
  * operation holding h->building, or while nothing runs; a relay in progress is dropped, the old
- * hierarchy is retired through EBR when the epoch machinery is built (SP_FEAT_EBR), else freed at once.
+ * hierarchy is retired through EBR.
  */
 int hint_zloc_build(hint_zloc_t *h, struct sp *t);
 

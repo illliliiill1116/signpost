@@ -5,7 +5,7 @@
  *                  sorted-array model, checking the structure along the way.
  *                  Deleting everything must leave exactly one leaf per level-1
  *                  node: a leaf that empties is unlinked unless it is the first
- *                  child of its parent (SP_FEAT_UNLINK).
+ *                  child of its parent.
  *   churn          threads insert and delete disjoint, interleaved key sets
  *                  while everybody reads a sparse set of "stable" keys that
  *                  never change. A key's owner is the only writer, so its state
@@ -93,7 +93,7 @@ static void run(const char *name, int pattern)
             structure(t, present, N, what, 0);
         }
     }
-    structure(t, present, N, "all deleted", SP_FEAT_UNLINK);
+    structure(t, present, N, "all deleted", 1);
 
     /* the emptied tree must take inserts again, and reuse its ranges */
     for (size_t i = 0; i < N; i += 2) {
@@ -184,7 +184,7 @@ static void churn(size_t n, uint64_t seed)
 
 int main(void)
 {
-    printf("SP_CAP=%zu SP_FEAT_UNLINK=%d\n", (size_t)SP_CAP, SP_FEAT_UNLINK);
+    printf("SP_CAP=%zu\n", (size_t)SP_CAP);
     run("asc",    P_ASC);
     run("desc",   P_DESC);
     run("random", P_RANDOM);

@@ -37,7 +37,7 @@
  *    level is created. That is decided under the old root's lock and
  *    re-checked against `height` once it is held.
  *  - A delete removes the entry from its leaf under the leaf's lock. If that
- *    empties the leaf (and SP_FEAT_UNLINK), the leaf is unlinked instead: the
+ *    empties the leaf, the leaf is unlinked instead: the
  *    same all-or-nothing upgrade takes the leaf, its left sibling and its
  *    parent; the parent drops the separator, the sibling absorbs the leaf's
  *    range (hi, next) and the leaf is marked SP_LEVEL_DEAD. Only a leaf with a

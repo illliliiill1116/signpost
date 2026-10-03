@@ -30,12 +30,12 @@
  *
  * Memory layout (SP_NODE_SIZE bytes):
  *
- *     leaf:      [ header | tags[cap] (pad to 8; SP_TAG_ON only) | heads[cap] (w bytes each) | vals[cap] ]
+ *     leaf:      [ header | tags[cap] (pad to 8) | heads[cap] (w bytes each) | vals[cap] ]
  *     internal:  [ header | keys[SP_ICAP] | kids[SP_ICAP] ]
  *
  * A leaf's head width w is the tree's: 8 bytes for a tree of 8-byte keys (its heads are its keys), and
- * SP_REC_W for a tree with key_of (docs/leaf.md P3: past the prefix, fewer bytes tell keys apart, and the
- * records settle ties), so cap is SP_CAP or SP_CAP_REC. Every leaf function takes the tree's kf, and
+ * SP_REC_W = 4 for a tree with key_of (docs/leaf.md P3: past the prefix, fewer bytes tell keys apart, and
+ * the records settle ties; 2 bytes halved the load), so cap is SP_CAP or SP_CAP_REC. Every leaf function takes the tree's kf, and
  * w = SP_LW(kf) is a constant once a caller's kf is (the fast paths are compiled for each). The tags come
  * first, in the cache line the header shares (a get reads the header anyway): values first instead cost a
  * get on 8-byte keys 7%.
@@ -43,7 +43,7 @@
  * Values are stored with release and read with acquire wherever their record may be read (key_of, or
  * the caller of get / scan): a record must be complete before its value can be seen.
  *
- * Tags (SP_FEAT_LEAF_TAGS): tags[i] = sp_tag(key i) for i < num, a 1-byte hash of the whole key, kept in
+ * Tags: tags[i] = sp_tag(key i) for i < num, a 1-byte hash of the whole key, kept in
  * step with the heads by every mutation below. node_leaf_find_opt compares a key's tag with all of them
  * at once and checks only the entries whose tag matches. The tags are stored and loaded as whole uint64
  * words (relaxed atomics, like every other shared word), so readers race with nothing. Heads and values,
@@ -123,11 +123,11 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
  * multiple of 8): up to 7 bytes are set aside for each padding.
  */
 #define SP_HDR      offsetof(node_t, body)
-#define SP_LEAF_CAP(w)       ((SP_NODE_SIZE - SP_HDR - 7 - (SP_TAG_ON ? 7 : 0)) / ((w) + sizeof(slot_t) + (SP_TAG_ON ? 1 : 0)))
-#define SP_LEAF_TAGB(w)      (SP_TAG_ON ? (SP_LEAF_CAP(w) + 7) & ~(size_t)7 : 0)   /* bytes of tags, from body */
+#define SP_LEAF_CAP(w)       ((SP_NODE_SIZE - SP_HDR - 14) / ((w) + sizeof(slot_t) + 1))
+#define SP_LEAF_TAGB(w)      ((SP_LEAF_CAP(w) + 7) & ~(size_t)7)                   /* bytes of tags, from body */
 #define SP_LEAF_HEADS_OFF(w) SP_LEAF_TAGB(w)                                       /* from body */
 #define SP_LEAF_VALS_OFF(w)  ((SP_LEAF_HEADS_OFF(w) + SP_LEAF_CAP(w) * (w) + 7) & ~(size_t)7)
-#define SP_REC_W    SP_LEAF_HEAD_BYTES                     /* head width of a tree with key_of (config.h) */
+#define SP_REC_W    4                                      /* head width of a tree with key_of */
 #define SP_LW(kf)   ((kf) ? (unsigned)SP_REC_W : 8u)        /* the head width of a tree, from its kf */
 #define SP_CAP      SP_LEAF_CAP(8)                         /* a leaf of 8-byte keys */
 #define SP_CAP_REC  SP_LEAF_CAP(SP_REC_W)                  /* a leaf of a tree with key_of */
@@ -151,7 +151,6 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
 
 _Static_assert(SP_HDR % 8 == 0, "body must be 8-byte aligned");
 _Static_assert(sizeof(node_t) == SP_HDR, "body must be the last member");
-_Static_assert(SP_REC_W == 8 || SP_REC_W == 4 || SP_REC_W == 2, "SP_LEAF_HEAD_BYTES: 8, 4 or 2");
 _Static_assert(SP_HDR + SP_LEAF_VALS_OFF(8) + SP_CAP * sizeof(slot_t) <= SP_NODE_SIZE, "leaf entries overflow the node");
 _Static_assert(SP_HDR + SP_LEAF_VALS_OFF(SP_REC_W) + SP_CAP_REC * sizeof(slot_t) <= SP_NODE_SIZE, "leaf entries overflow the node");
 _Static_assert(SP_HDR + SP_KIDS_OFF + SP_ICAP * sizeof(slot_t) <= SP_NODE_SIZE, "internal entries overflow the node");
@@ -175,21 +174,19 @@ static inline slot_t   *node_slots(node_t *n, const sp_kfn_t *kf) { return node_
 static inline uint64_t node_hd(node_t *n, unsigned w, uint32_t i)
 {
     void *h = node_heads_w(n, w);
-    return w == 8 ? SP_RD(((uint64_t *)h)[i]) : w == 4 ? SP_RD(((uint32_t *)h)[i]) : SP_RD(((uint16_t *)h)[i]);
+    return w == 8 ? SP_RD(((uint64_t *)h)[i]) : SP_RD(((uint32_t *)h)[i]);
 }
 static inline void node_hd_set(node_t *n, unsigned w, uint32_t i, uint64_t x)
 {
     void *h = node_heads_w(n, w);
-    if (w == 8)      SP_WR(((uint64_t *)h)[i], x);
-    else if (w == 4) SP_WR(((uint32_t *)h)[i], (uint32_t)x);
-    else             SP_WR(((uint16_t *)h)[i], (uint16_t)x);
+    if (w == 8) SP_WR(((uint64_t *)h)[i], x);
+    else        SP_WR(((uint32_t *)h)[i], (uint32_t)x);
 }
 /* run BODY with k: the heads of leaf n as an array of w-byte words (one loop per width, the loop as if typed) */
 #define NODE_HEADS_AS(n, w, BODY)                                                         \
     do {                                                                                  \
-        if ((w) == 8)      { uint64_t *k = (uint64_t *)node_heads_w((n), 8); BODY; }      \
-        else if ((w) == 4) { uint32_t *k = (uint32_t *)node_heads_w((n), 4); BODY; }      \
-        else               { uint16_t *k = (uint16_t *)node_heads_w((n), 2); BODY; }      \
+        if ((w) == 8) { uint64_t *k = (uint64_t *)node_heads_w((n), 8); BODY; }           \
+        else          { uint32_t *k = (uint32_t *)node_heads_w((n), 4); BODY; }           \
     } while (0)
 
 static inline uint32_t node_leaf_cap(const sp_kfn_t *kf) { return kf ? (uint32_t)SP_CAP_REC : (uint32_t)SP_CAP; }
@@ -209,7 +206,6 @@ static inline sp_key_t node_leaf_key(const sp_kfn_t *kf, uint64_t head, uint64_t
     return node_record_key_(kf, val);
 }
 
-#if SP_FEAT_LEAF_TAGS
 #if defined(__AVX2__) && !defined(__SANITIZE_THREAD__)
 #  include <immintrin.h>
 #  define SP_TAG_SIMD 1
@@ -259,7 +255,6 @@ static inline void node_tags_copy(node_t *dst, const node_t *src, unsigned hw, u
         SP_WR(d[j], x);
     }
 }
-#endif
 
 /*
  * Prepare a fresh node. `num` starts at 0; ctrl is left alone (versions keep
@@ -422,7 +417,6 @@ static inline uint32_t node_leaf_lower_bound_opt(node_t *n, uint64_t v, uint32_t
     return lo;
 }
 
-#if SP_FEAT_LEAF_TAGS
 /*
  * Position of `key` among the num entries of a leaf, num if it is absent, or SP_RESTART. Compares the
  * key's tag with all tags, eight per word (an exact zero-byte test on tags ^ pattern), without a branch,
@@ -470,7 +464,6 @@ static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, s
     }
     return num;
 }
-#endif
 
 /*
  * Internal: index of the last separator <= key, or SP_RESTART. A separator whose head equals the key's
@@ -523,27 +516,16 @@ static inline void node_shift_right(node_t *n, unsigned w, uint32_t pos, uint32_
 {
     slot_t *v = node_slots_w(n, w);
     if (node_is_leaf(n)) {
-#if SP_FEAT_ATOMIC_COPY
         NODE_HEADS_AS(n, w, for (uint32_t i = num; i > pos; i--) {
             SP_WR(k[i], k[i - 1]);
             SP_WR_REL(v[i].val, v[i - 1].val);
         });
-#else
-        char *k = node_heads_w(n, w);
-        memmove(k + (pos + 1) * w, k + pos * w, (num - pos) * w);
-        memmove(v + pos + 1, v + pos, (num - pos) * sizeof *v);
-#endif
     } else {
         sp_key_t *k = node_ikeys(n);
-#if SP_FEAT_ATOMIC_COPY
         for (uint32_t i = num; i > pos; i--) {
             sp_key_wr(k[i], k[i - 1]);
             SP_WR_REL(v[i].val, v[i - 1].val);
         }
-#else
-        memmove(k + pos + 1, k + pos, (num - pos) * sizeof *k);
-        memmove(v + pos + 1, v + pos, (num - pos) * sizeof *v);
-#endif
     }
 }
 
@@ -552,27 +534,16 @@ static inline void node_shift_left(node_t *n, unsigned w, uint32_t pos, uint32_t
 {
     slot_t *v = node_slots_w(n, w);
     if (node_is_leaf(n)) {
-#if SP_FEAT_ATOMIC_COPY
         NODE_HEADS_AS(n, w, for (uint32_t i = pos; i + 1 < num; i++) {
             SP_WR(k[i], k[i + 1]);
             SP_WR_REL(v[i].val, v[i + 1].val);
         });
-#else
-        char *k = node_heads_w(n, w);
-        memmove(k + pos * w, k + (pos + 1) * w, (num - pos - 1) * w);
-        memmove(v + pos, v + pos + 1, (num - pos - 1) * sizeof *v);
-#endif
     } else {
         sp_key_t *k = node_ikeys(n);
-#if SP_FEAT_ATOMIC_COPY
         for (uint32_t i = pos; i + 1 < num; i++) {
             sp_key_wr(k[i], k[i + 1]);
             SP_WR_REL(v[i].val, v[i + 1].val);
         }
-#else
-        memmove(k + pos, k + pos + 1, (num - pos - 1) * sizeof *k);
-        memmove(v + pos, v + pos + 1, (num - pos - 1) * sizeof *v);
-#endif
     }
 }
 
@@ -589,10 +560,8 @@ static inline void node_insert_at(node_t *n, uint32_t pos, sp_key_t key, slot_t 
         SP_TOUCH_PAR((char *)node_heads_w(n, w) + pos * w, (n->num - pos + 1) * w);    /* the tail moves (touch.h) */
         SP_TOUCH_PAR(node_slots_w(n, w) + pos, (n->num - pos + 1) * sizeof(slot_t));
         node_shift_right(n, w, pos, n->num);
-#if SP_FEAT_LEAF_TAGS
         SP_TOUCH_PAR((char *)node_tags(n, w) + pos, n->num - pos + 1);
         node_tags_insert(n, w, pos, n->num, sp_tag(key));
-#endif
         node_hd_set(n, w, pos, node_hkey(key, kf ? n->pfx : 0, w));
     } else {
         SP_TOUCH_PAR(node_ikeys(n) + pos, (n->num - pos + 1) * sizeof(sp_key_t));
@@ -611,12 +580,10 @@ static inline void node_remove_at(node_t *n, uint32_t pos, const sp_kfn_t *kf)
     SP_ASSERT(pos < n->num);
     SP_TOUCH_PAR(node_slots_w(n, w) + pos, (n->num - pos) * sizeof(slot_t));
     node_shift_left(n, w, pos, n->num);
-#if SP_FEAT_LEAF_TAGS
     if (node_is_leaf(n)) {
         SP_TOUCH_PAR((char *)node_tags(n, w) + pos, n->num - pos);
         node_tags_remove(n, w, pos, n->num);
     }
-#endif
     SP_WR(n->num, n->num - 1);
 }
 
@@ -638,7 +605,6 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
         SP_TOUCH_PAR(sk + from * w, cnt * w);
         SP_TOUCH_PAR(dk, cnt * w);
         (void)sk; (void)dk;
-#if SP_FEAT_ATOMIC_COPY
         NODE_HEADS_AS(src, w, {
             __typeof__(k) dk2 = (__typeof__(k))node_heads_w(dst, w);
             for (uint32_t i = 0; i < cnt; i++) {
@@ -646,28 +612,17 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
                 SP_WR_REL(dv[i].val, sv[from + i].val);
             }
         });
-#else
-        memcpy(dk, sk + from * w, cnt * w);
-        memcpy(dv, sv + from, cnt * sizeof(slot_t));
-#endif
-#if SP_FEAT_LEAF_TAGS
         SP_TOUCH_PAR((char *)node_tags(src, w) + from, cnt);
         SP_TOUCH_PAR(node_tags(dst, w), cnt);
         node_tags_copy(dst, src, w, from, cnt);
-#endif
     } else {
         sp_key_t *sk = node_ikeys(src), *dk = node_ikeys(dst);
         SP_TOUCH_PAR(sk + from, cnt * sizeof(sp_key_t));
         SP_TOUCH_PAR(dk, cnt * sizeof(sp_key_t));
-#if SP_FEAT_ATOMIC_COPY
         for (uint32_t i = 0; i < cnt; i++) {
             sp_key_wr(dk[i], sk[from + i]);
             SP_WR_REL(dv[i].val, sv[from + i].val);
         }
-#else
-        memcpy(dk, sk + from, cnt * sizeof(sp_key_t));
-        memcpy(dv, sv + from, cnt * sizeof(slot_t));
-#endif
     }
     SP_WR(dst->num, cnt);
     SP_WR(src->num, from);

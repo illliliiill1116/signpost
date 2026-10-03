@@ -83,18 +83,9 @@ struct sp;
 #elif SP_HINT == SP_HINT_CHAOS
 #  define SP_HINT_NAME chaos
 #  include "hint/models/chaos.h"
-#elif SP_HINT == SP_HINT_DMAP
-#  define SP_HINT_NAME dmap
-#  include "hint/models/dmap/dmap.h"
-#elif SP_HINT == SP_HINT_ZOOM
-#  define SP_HINT_NAME zoom
-#  include "hint/models/zoom/zoom.h"
 #elif SP_HINT == SP_HINT_ZLOC
 #  define SP_HINT_NAME zloc
 #  include "hint/models/zloc/zloc.h"
-#elif SP_HINT == SP_HINT_PFX
-#  define SP_HINT_NAME pfx
-#  include "hint/models/pfx/pfx.h"
 #endif
 
 /* each model header defines HINT_WANTS_FEEDBACK_<name> and HINT_WANTS_EVENTS_<name> (0/1) */

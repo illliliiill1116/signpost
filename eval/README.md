@@ -3,11 +3,13 @@
 How good is a hint model? `make eval` answers with numbers, on strict, deterministic
 scenarios, for every model in `EVAL_MODELS` (Makefile), side by side. Nothing here
 affects correctness (the tests do that); this measures speed-relevant behaviour.
+The models now are `nop` and `zloc`; dmap, zoom and pfx were removed on 2026-10-04 (git history), so the
+results below that name them are history.
 
     make eval                          # run every model in EVAL_MODELS, print the comparison
     make eval EVAL_ARGS=--quick        # 50k keys instead of 400k (tables below 1024 leaves do not exist, so quick mostly shows "no table")
     make eval EVAL_ARGS="--only churn" # scenarios whose name contains "churn"
-    make eval-check [EVAL_MODEL=zoom]  # fail if the model (default zloc) regressed against eval/baseline/<model>.tsv
+    make eval-check [EVAL_MODEL=zloc]  # fail if the model (default zloc) regressed against eval/baseline/<model>.tsv
     make eval-baseline                 # accept the current numbers as the new baseline (deliberately, on its own)
 
 Output lands in `eval/out/<model>.{tsv,txt}`. The models run side by side, about 13 seconds in all
@@ -164,7 +166,7 @@ else meanwhile, it shares the caches and the memory bandwidth.
 
 ## Stress: `make bench-stress`
 
-What the suite above leaves out (`STRESS` in `eval/perf.py`, models `STRESS_MODELS`, default nop zoom
+What the suite above leaves out (`STRESS` in `eval/perf.py`, models `STRESS_MODELS`, default nop
 zloc): many threads (`--threads T` replays the phase from T threads, blocks of 256 operations dealt round
 robin), the latency of single operations (`--lat`: every operation timed with the TSC into a log-linear
 histogram; p50 / p99 / p99.9 / p99.99 in ns and the slowest one in us), and scenarios built to be hard:
@@ -210,9 +212,6 @@ has a timeout (`STR_TMO`) and keeps the columns it finished, marked `hung`. Resu
 What the external indexes keep per key (read in their sources): ART-OLC and HOT keep only a 63-bit tuple
 id in the leaf and load the key from the record to confirm a match; FB+-tree keeps a 1-byte fingerprint
 and a record pointer per slot and confirms on the record; BTreeOLC keeps the full key and a payload (the
-harness chooses the record pointer as payload). `EXT_SP` names signpost builds: a hint model (with the
-default fingerprints beside the sorted keys, `SP_FEAT_LEAF_TAGS`), optionally suffixed `-notags` (binary
-search in the leaf) or `-room` (no fingerprints, but their bytes set aside, so the node capacity matches).
+harness chooses the record pointer as payload). `EXT_SP` names signpost builds by hint model (`nop`, `zloc`).
 `xbench --index NAME+key` builds signpost as a tree with records instead (`key_of`; the record holds its key
 big-endian, still 16 bytes): the leaf layout of byte-string keys, on the same integer workload.
-The ablation of the in-leaf search is e.g. `EXT_SP="nop-notags nop zloc-notags zloc-room zloc"`.

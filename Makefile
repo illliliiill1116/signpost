@@ -64,36 +64,22 @@ MODES        := release debug asan tsan
 FEATURE_SETS := default: \
                 nochecks:-DSP_CHECKS=0 \
                 node256:-DSP_NODE_SIZE=256 \
-                memmove:-DSP_FEAT_ATOMIC_COPY=0 \
-                nounlink:-DSP_FEAT_UNLINK=0 \
-                notags:-DSP_FEAT_LEAF_TAGS=0 \
                 nohuge:-DSP_FEAT_HUGEPAGE=0 \
-                noquiet:-DSP_FEAT_QUIET_UPDATE=0 \
-                tagroom:-DSP_FEAT_LEAF_TAGS=0+-DSP_FEAT_TAG_ROOM=1 \
-                immediate:-DSP_RECLAIM=SP_RECLAIM_IMMEDIATE \
-                park:-DSP_RECLAIM=SP_RECLAIM_PARK \
                 nop:-DSP_HINT=SP_HINT_NOP \
                 chaos:-DSP_HINT=SP_HINT_CHAOS \
-                dmap:-DSP_HINT=SP_HINT_DMAP+-DSP_DMAP_MIN_LEAVES=8 \
-                zoom:-DSP_HINT=SP_HINT_ZOOM+-DSP_ZOOM_MIN_LEAVES=8 \
-                pfx:-DSP_HINT=SP_HINT_PFX+-DSP_PFX_MIN_LEAVES=8 \
                 zloc:-DSP_HINT=SP_HINT_ZLOC+-DSP_ZLOC_MIN_LEAVES=8
-
-# feature sets that cannot run under a mode (known benign races tsan would report)
-SKIP_TSAN := memmove
 
 matrix:
 	@set -e; for m in $(MODES); do for f in $(FEATURE_SETS); do \
 	    tag=$${f%%:*}; flags=$$(echo "$${f#*:}" | tr + " "); \
-	    if [ $$m = tsan ] && echo " $(SKIP_TSAN) " | grep -q " $$tag "; then continue; fi; \
 	    echo "#### MODE=$$m FEATURES=$$tag"; \
 	    $(MAKE) --no-print-directory MODE=$$m BTAG=-$$tag EXTRA="$$flags" test; \
 	done; done
 
 # Everyday check. The full matrix multiplies every mode by every feature set and takes
 # a long time; this keeps the two modes that find the most (assertions, data races)
-# and every hint model (the default zloc, none, hostile, and the others small enough to build tables).
-QUICK_SETS := default: nop:-DSP_HINT=SP_HINT_NOP chaos:-DSP_HINT=SP_HINT_CHAOS dmap:-DSP_HINT=SP_HINT_DMAP+-DSP_DMAP_MIN_LEAVES=8 zoom:-DSP_HINT=SP_HINT_ZOOM+-DSP_ZOOM_MIN_LEAVES=8 pfx:-DSP_HINT=SP_HINT_PFX+-DSP_PFX_MIN_LEAVES=8 zloc:-DSP_HINT=SP_HINT_ZLOC+-DSP_ZLOC_MIN_LEAVES=8 notags:-DSP_FEAT_LEAF_TAGS=0+-DSP_ZLOC_MIN_LEAVES=8
+# and every hint model (the default zloc, none, hostile, and zloc small enough to build tables).
+QUICK_SETS := default: nop:-DSP_HINT=SP_HINT_NOP chaos:-DSP_HINT=SP_HINT_CHAOS zloc:-DSP_HINT=SP_HINT_ZLOC+-DSP_ZLOC_MIN_LEAVES=8
 quick: lint-hint
 	$(MAKE) --no-print-directory matrix MODES="debug tsan" FEATURE_SETS="$(QUICK_SETS)"
 
@@ -109,9 +95,8 @@ lint-hint:
 # ---- hint evaluation (eval/README.md) ----
 # Deterministic scenarios over strict key distributions and update patterns; prints how each model's
 # landings turned out. EVAL_ARGS passes options to the program, e.g. EVAL_ARGS=--quick or "--only churn".
-EVAL_MODELS := nop dmap zoom pfx zloc
+EVAL_MODELS := nop zloc
 EVAL_ARGS   :=
-EVAL_TARGET  = $(if $(filter nop,$1),NOP,$(if $(filter dmap,$1),DMAP,$(error unknown model $1)))
 
 # The models are built one after the other, then run side by side (each run is single-threaded and
 # deterministic, so only the noisy `mops` column can notice the neighbours).
@@ -163,7 +148,7 @@ bench-perf:
 	python3 eval/perf.py --models $(EVAL_MODELS) --n $(PERF_N) --ops $(PERF_OPS) --repeat $(PERF_REPEAT) --only "$(PERF_ONLY)"
 
 # the stress suite (eval/perf.py, STRESS): threads, per-operation latency, growth, a moving key set, hard keys
-STRESS_MODELS := nop zoom zloc
+STRESS_MODELS := nop zloc
 bench-stress:
 	@mkdir -p eval/out
 	@for m in $(STRESS_MODELS); do \
@@ -191,7 +176,7 @@ clean:
 # IndexResearch (ART-OLC, FB+-tree, HOT, BTreeOLC; also masstree, stx), built with its own CMake under IDX/build.
 # signpost stores a pointer to a record as its value, as the others do (eval/ext/xbench.cpp).
 # make bench-ycsb: YCSB's own C, A and E (scans) at YCSB_N keys from YCSB_DIR; one index at a time in memory.
-# EXT_SP names hint models, each optionally suffixed -notags (SP_FEAT_LEAF_TAGS=0) or -room (no tags, their bytes kept).
+# EXT_SP names hint models.
 IDX       ?= $(HOME)/index_research/IndexResearch
 EXT_N     ?= 20000000
 EXT_DISTS ?= uniform cluster loguni
@@ -208,10 +193,9 @@ build/ext/xbench-ext: eval/ext/xbench.cpp
 	$(CXX) -std=c++17 -O3 -march=native -Wall -I$(IDX)/test -I$(IDX)/util $< -L$(IDX)/build/test -lindexes \
 	    -Wl,-rpath,$(IDX)/build/test -lpthread -ljemalloc -ltbb -lnuma -o $@
 xbench-sp: build/ext/keys build/ext/xbench-ext
-	@for m in $(EXT_SP); do M=$$(echo $${m%%-*} | tr a-z A-Z); \
-	    case $$m in *-notags) F=-DSP_FEAT_LEAF_TAGS=0;; *-room) F="-DSP_FEAT_LEAF_TAGS=0 -DSP_FEAT_TAG_ROOM=1";; *) F=;; esac; \
-	    $(MAKE) --no-print-directory MODE=release BTAG=-bench-$$m EXTRA="-DSP_HINT=SP_HINT_$$M $$F" build/release-bench-$$m/libsignpost.a > /dev/null || exit 1; \
-	    $(CXX) -std=c++17 -O3 -march=native -DXB_SIGNPOST $$F -Iinclude -Isrc eval/ext/xbench.cpp build/release-bench-$$m/libsignpost.a -lpthread -ljemalloc -o build/ext/xbench-$$m || exit 1; done
+	@for m in $(EXT_SP); do M=$$(echo $$m | tr a-z A-Z); \
+	    $(MAKE) --no-print-directory MODE=release BTAG=-bench-$$m EXTRA="-DSP_HINT=SP_HINT_$$M" build/release-bench-$$m/libsignpost.a > /dev/null || exit 1; \
+	    $(CXX) -std=c++17 -O3 -march=native -DXB_SIGNPOST -Iinclude -Isrc eval/ext/xbench.cpp build/release-bench-$$m/libsignpost.a -lpthread -ljemalloc -o build/ext/xbench-$$m || exit 1; done
 bench-ycsb: xbench-sp
 	@mkdir -p eval/out build/ext/y
 	build/ext/keys --ycsb $(YCSB_BIG)/load.dat $(YCSB_BIG)/run_c.dat --ycsb-a $(YCSB_BIG)/run_a.dat --ycsb-c $(YCSB_BIG)/run_c.dat \

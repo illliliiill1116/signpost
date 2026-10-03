@@ -4,7 +4,6 @@
 #include "tree/tree.h"
 #include "tree/walk.h"
 
-#if SP_FEAT_UNLINK
 /*
  * Delete the only entry of leaf nd[0] and unlink the leaf. nd[1] is its parent.
  * Returns 1 done, 0 not applicable (no left sibling under this parent: use the
@@ -65,7 +64,6 @@ static int leaf_unlink(sp_t *t, node_t **nd, uint64_t *nv, uint64_t *old)
     node_retire(N);                         /* after the unlock: its version has moved on before it can be reused */
     return 1;
 }
-#endif
 
 static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
 {
@@ -87,7 +85,7 @@ static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
                     land_done(t, SP_OP_DEL, key, &o, hl);
                     return 0;
                 }
-                if ((!SP_FEAT_UNLINK || num > 1) && vl_upgrade(&hl->ctrl, hv)) {
+                if (num > 1 && vl_upgrade(&hl->ctrl, hv)) {
                     if (old) *old = node_vals(hl, t->kf)[pos].val;
                     node_remove_at(hl, pos, t->kf);
                     vl_unlock(&hl->ctrl);
@@ -111,7 +109,6 @@ static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
             land_done(t, SP_OP_DEL, key, &o, leaf);
             return 0;
         }
-#if SP_FEAT_UNLINK
         if (num == 1 && h > 1) {
             int r = leaf_unlink(t, nd, nv, old);
             if (r > 0) {
@@ -120,9 +117,6 @@ static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
             }
             if (r < 0) continue;
         }
-#else
-        (void)h;
-#endif
         if (!vl_upgrade(&leaf->ctrl, nv[0])) {
             vl_wait(&leaf->ctrl);
             continue;

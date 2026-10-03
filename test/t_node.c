@@ -33,7 +33,7 @@ static void test_layout(void)
     static const unsigned ws[2] = {8, SP_REC_W};
     for (int i = 0; i < 2; i++) {
         unsigned w = ws[i], cap = (unsigned)SP_LEAF_CAP(w);
-        CHECK(!SP_TAG_ON || (char *)node_tags(n, w) + cap <= (char *)node_heads_w(n, w), "w=%u: tags reach the heads", w);
+        CHECK((char *)node_tags(n, w) + cap <= (char *)node_heads_w(n, w), "w=%u: tags reach the heads", w);
         CHECK((char *)node_heads_w(n, w) + cap * w <= (char *)node_vals_w(n, w), "w=%u: heads reach the values", w);
         CHECK((char *)node_vals_w(n, w) - ((char *)node_heads_w(n, w) + cap * w) < 8, "w=%u: padding < 8", w);
         CHECK((char *)(node_vals_w(n, w) + cap) <= end, "w=%u: values leave the node", w);
@@ -79,9 +79,7 @@ static void expect_same(node_t *n, const model_t *m, const char *what)
     CHECK(n->num == m->n, "%s: num %u vs %u", what, n->num, m->n);
     for (uint32_t i = 0; i < m->n && i < n->num; i++) {
         CHECK(node_heads(n)[i] == m->k[i] && node_slots(n, NULL)[i].val == m->v[i], "%s: entry %u", what, i);
-#if SP_FEAT_LEAF_TAGS
         CHECK(((const uint8_t *)node_tags(n, 8))[i] == sp_tag(KK(m->k[i])), "%s: tag %u", what, i);
-#endif
     }
 }
 
@@ -100,11 +98,9 @@ static void check_searches(node_t *n, const model_t *m)
         uint32_t got  = node_leaf_lower_bound(n, KK(key), NULL);
         CHECK(got == want, "lower_bound(%lu): %u vs %u (num=%u)", (unsigned long)key, got, want, m->n);
 
-#if SP_FEAT_LEAF_TAGS
         /* find: the key's position if stored, else num; and every tag matches its key */
         uint32_t f = want < m->n && m->k[want] == key ? want : m->n;
         CHECK(node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, KK(key), NULL) == f, "find(%lu): %u vs %u (num=%u)", (unsigned long)key, node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, KK(key), NULL), f, m->n);
-#endif
     }
 }
 
@@ -158,11 +154,9 @@ static void test_remove_and_split(void)
     for (uint32_t i = 0; i < mid; i++)          CHECK(node_heads(n)[i] == m->k[i] && node_slots(n, NULL)[i].val == m->v[i]);
     for (uint32_t i = 0; i < r->num; i++)       CHECK(node_heads(r)[i] == m->k[mid + i] && node_slots(r, NULL)[i].val == m->v[mid + i]);
     CHECK(node_heads(r)[0] == KU(r->lo), "the right half's first key is its new fence");
-#if SP_FEAT_LEAF_TAGS
     for (uint32_t i = 0; i < r->num; i++)       CHECK(node_leaf_find_opt(r, vl_load(&r->ctrl), r->num, KK(m->k[mid + i]), NULL) == i, "find in the right half");
     for (uint32_t i = 0; i < mid; i++)          CHECK(node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, KK(m->k[i]), NULL) == i, "find in the left half");
     if (mid < total)                            CHECK(node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, KK(m->k[mid]), NULL) == n->num, "a moved key is gone");
-#endif
 
     /* moving nothing / everything */
     node_t *e = new_node(0, 0, UINT64_MAX);
@@ -170,9 +164,7 @@ static void test_remove_and_split(void)
     CHECK(e->num == 0);
     node_move_tail(r, e, 0, NULL);
     CHECK(r->num == 0 && e->num == total - mid);
-#if SP_FEAT_LEAF_TAGS
     for (uint32_t i = 0; i < e->num; i++)       CHECK(node_leaf_find_opt(e, vl_load(&e->ctrl), e->num, KK(m->k[mid + i]), NULL) == i, "find after moving all");
-#endif
     free(m); free(n); free(r); free(e);
 }
 

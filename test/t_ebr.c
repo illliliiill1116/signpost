@@ -5,7 +5,7 @@
  *   index     node numbers: round trip, uniqueness, garbage numbers give NULL
  *   retire    a retired node returns to the arena after a quiescent point
  *   pinned    while one thread sits inside an operation, nothing retired after
- *             it entered may be freed, however many scans run (SP_FEAT_EBR)
+ *             it entered may be freed, however many scans run
  *   stress    threads alloc/retire at full speed; once all exited and the
  *             system is quiet, every node is back (no leak, no double free)
  */
@@ -89,7 +89,6 @@ static void test_retire(void)
     CHECK(live_now() == base, "retired node not reclaimed at a quiescent point: live=%zu base=%zu", live_now(), base);
 }
 
-#if SP_FEAT_EBR
 static volatile int pin_ready, pin_release;
 
 static void *pinned(void *arg)
@@ -105,7 +104,7 @@ static void *pinned(void *arg)
 static int g_freed;
 static void count_free(void *p) { (void)p; __atomic_fetch_add(&g_freed, 1, __ATOMIC_RELAXED); }
 
-/* non-node garbage (hint tables) is held back by a pinned reader, whatever SP_RECLAIM says */
+/* non-node garbage (hint tables) is held back by a pinned reader too */
 static void test_garbage(void)
 {
     g_freed = 0;
@@ -124,7 +123,6 @@ static void test_garbage(void)
     CHECK(g_freed == K, "after the reader left: %d of %d freed", g_freed, K);
 }
 
-#if SP_RECLAIM == SP_RECLAIM_EBR
 static void test_pinned(void)
 {
     size_t base = live_now();
@@ -149,8 +147,6 @@ static void test_pinned(void)
     ebr_quiesce();
     CHECK(live_now() == base, "after the reader left: live=%zu base=%zu", live_now(), base);
 }
-#endif
-#endif
 
 static void stress_worker(void *arg, int tid)
 {
@@ -182,16 +178,12 @@ static void test_stress(void)
 
 int main(void)
 {
-    printf("SP_RECLAIM=%d SP_NODE_SIZE=%d\n", SP_RECLAIM, SP_NODE_SIZE);
+    printf("SP_NODE_SIZE=%d\n", SP_NODE_SIZE);
     test_arena();
     test_index();
     test_retire();
-#if SP_FEAT_EBR
     test_garbage();
-#if SP_RECLAIM == SP_RECLAIM_EBR
     test_pinned();
-#endif
-#endif
     test_stress();
     mem_stats_t s; mem_stats(&s);
     printf("carved=%zu live=%zu\n", s.carved, s.live);

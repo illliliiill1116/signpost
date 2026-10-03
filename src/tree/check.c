@@ -87,9 +87,7 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
                     if (!sp_key_le(n->lo, k) || !sp_key_lt(k, n->hi))
                         FAIL("leaf: key %llu outside [%llu,%llu)", K(k), K(n->lo), K(n->hi));
                     if (i && !sp_key_lt(prev, k)) FAIL("leaf: keys not strictly ascending at %u", i);
-#if SP_FEAT_LEAF_TAGS
                     if (((const uint8_t *)node_tags(n, SP_LW(t->kf)))[i] != sp_tag(k)) FAIL("leaf: tag of key %llu is stale", K(k));
-#endif
                     prev = k;
                 }
                 st->keys += n->num;

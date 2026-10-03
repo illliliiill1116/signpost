@@ -11,8 +11,6 @@
 #include <string.h>
 #include "tree/tree.h"
 #include "tree/walk.h"
-#include "hint/models/dmap/dmap.h"
-#include "hint/models/zoom/zoom.h"
 #include "hint/models/zloc/zloc.h"
 #include "test.h"
 
@@ -82,15 +80,8 @@ static void run(const char *phase, world_t *a, world_t *b, uint64_t *s, size_t s
     sp_stats_t st; CHECK(sp_check(a->t, &st, err, sizeof err) == 0, "%s: %s", phase, err);
     printf("  %s: A keys=%zu leaves=%zu unlinked=%zu\n", phase, st.keys, st.nodes[0], st.unlinked);
     CHECK(sp_check(b->t, NULL, err, sizeof err) == 0, "%s: %s", phase, err);
-#if SP_HINT == SP_HINT_DMAP
-    /* the table is only rebuilt on request for now: rebuild between phases, so each phase runs on entries the
-       previous phase's splits and unlinks have made stale */
-    hint_dmap_build(&a->t->hint, a->t);
-    hint_dmap_build(&b->t->hint, b->t);
-#elif SP_HINT == SP_HINT_ZOOM
-    hint_zoom_build(&a->t->hint, a->t);             /* same: rebuilt between phases, stale inside them */
-    hint_zoom_build(&b->t->hint, b->t);
-#elif SP_HINT == SP_HINT_ZLOC
+#if SP_HINT == SP_HINT_ZLOC
+    /* rebuilt between phases, so each phase starts on a fresh fit that its own splits and unlinks make stale */
     hint_zloc_build(&a->t->hint, a->t);
     hint_zloc_build(&b->t->hint, b->t);
 #endif
@@ -204,13 +195,9 @@ int main(void)
     for (int prefill = 0; prefill < 2; prefill++) {
         memset(&C, 0, sizeof C);
         C.t = sp_new(NULL, NULL);
-        if (prefill) {                                     /* start full, with a table over it (dmap) */
+        if (prefill) {                                     /* start full, with a table over it */
             for (size_t i = 0; i < KEYS; i++) { sp_put_u64(C.t, key_of(i), key_of(i) * 3); C.pres[i] = 1; }
-#if SP_HINT == SP_HINT_DMAP
-            CHECK(hint_dmap_build(&C.t->hint, C.t) == 0);
-#elif SP_HINT == SP_HINT_ZOOM
-            CHECK(hint_zoom_build(&C.t->hint, C.t) == 0);
-#elif SP_HINT == SP_HINT_ZLOC
+#if SP_HINT == SP_HINT_ZLOC
             CHECK(hint_zloc_build(&C.t->hint, C.t) == 0);
 #endif
         }

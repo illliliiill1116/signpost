@@ -165,20 +165,8 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout
 /* position of key among the num entries of a leaf read optimistically under v (*found: whether it is there), or SP_RESTART */
 static inline uint32_t leaf_find_kf_opt(const sp_kfn_t *kf, node_t *leaf, uint64_t v, uint32_t num, sp_key_t key, int *found)
 {
-#if SP_FEAT_LEAF_TAGS
     uint32_t pos = node_leaf_find_opt(leaf, v, num, key, kf);
     *found = pos < num;
-#else
-    uint32_t pos = node_leaf_lower_bound_opt(leaf, v, num, key, kf);
-    *found = 0;
-    if (pos < num) {
-        if (node_hd(leaf, SP_LW(kf), pos) == node_hkey(key, kf ? SP_RD(leaf->pfx) : 0, SP_LW(kf))) {
-            int r = node_leaf_tie_opt(leaf, v, pos, key, kf);
-            if (r < 0) return SP_RESTART;
-            *found = r;
-        }
-    }
-#endif
     return pos;
 }
 

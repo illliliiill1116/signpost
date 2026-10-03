@@ -28,14 +28,11 @@ char         *mem_base;                                   /* set before the firs
 
 static size_t live;                                       /* atomic */
 
-#if SP_FEAT_EBR
 uint64_t           ebr_epoch = 2;
 __thread ebr_slot_t *ebr_my_slot;
 static ebr_slot_t  slots[SP_MAX_THREADS] __attribute__((aligned(SP_CACHE_LINE)));
 static unsigned    slots_hi;                               /* atomic: 1 + highest slot index ever claimed */
-#endif
 
-#if SP_FEAT_EBR
 typedef struct {
     node_t  *head;
     uint64_t ep;       /* epoch of the nodes in this bucket */
@@ -62,21 +59,14 @@ typedef struct orphan {
 } orphan_t;
 static orphan_t *orphans;                                 /* under mu */
 static size_t    orphan_count;                            /* atomic hint: skip mu when 0 */
-#endif
-
-#if SP_RECLAIM == SP_RECLAIM_PARK
-static node_t *parked;                                    /* under mu */
-#endif
 
 typedef struct {
     int      inited;
     node_t  *cache;
     unsigned ncache;
-#if SP_FEAT_EBR
     limbo_t   limbo[3];
     gbucket_t garbage[3];
     unsigned  since_scan;
-#endif
 } tl_t;
 
 static __thread tl_t tl;
@@ -232,8 +222,6 @@ void mem_stats(mem_stats_t *st)
 }
 
 /* ---- EBR machinery: epochs, thread slots, deferred frees ---- */
-
-#if SP_FEAT_EBR
 
 ebr_slot_t *ebr_register(void)
 {
@@ -403,13 +391,10 @@ static void ebr_thread_exit(tl_t *l)
     }
 }
 
-#endif  /* SP_FEAT_EBR */
-
-/* ---- what happens to an unlinked node (SP_RECLAIM) ---- */
+/* ---- an unlinked node: freed through EBR ---- */
 
 void node_retire(node_t *n)
 {
-#if SP_RECLAIM == SP_RECLAIM_EBR
     tl_t *l = self();
     uint64_t e = retire_epoch();
     limbo_t *b = &l->limbo[e % 3];
@@ -422,42 +407,19 @@ void node_retire(node_t *n)
     b->head = n;
     b->ep   = e;
     scan_tick(l);
-#elif SP_RECLAIM == SP_RECLAIM_PARK
-    pthread_mutex_lock(&mu);
-    SP_WR(n->next, parked);
-    parked = n;
-    pthread_mutex_unlock(&mu);
-#else  /* IMMEDIATE: the version protocol makes stale readers harmless */
-    arena_free(n);
-#endif
 }
 
 void ebr_quiesce(void)
 {
-#if SP_FEAT_EBR
     tl_t *l = self();
     for (int i = 0; i < 3; i++) try_advance();
     reclaim(l);
-#endif
-#if SP_RECLAIM == SP_RECLAIM_PARK
-    pthread_mutex_lock(&mu);
-    node_t *h = parked;
-    parked = NULL;
-    pthread_mutex_unlock(&mu);
-    while (h) {
-        node_t *nx = h->next;
-        arena_free(h);
-        h = nx;
-    }
-#endif
 }
 
 static void tl_exit(void *p)
 {
     tl_t *l = p;
-#if SP_FEAT_EBR
     ebr_thread_exit(l);
-#endif
     spill(l, l->ncache);
     l->inited = 0;
 }

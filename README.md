@@ -1,8 +1,10 @@
 # signpost
 
-An ordered index (B+tree shape, lock-free readers) built layer by layer. Key width,
-reclamation scheme, hint model and other features are compile-time switches; every
-switch is documented in [src/base/config.h](src/base/config.h).
+An ordered index (B+tree shape, lock-free readers) built layer by layer. Keys are byte strings of
+1..255 bytes (or 8-byte integers); a hint model (default zloc) proposes the leaf an operation starts
+from. The hint model and a few parameters are compile-time switches, documented in
+[src/base/config.h](src/base/config.h). The hint models are `nop` (none: the baseline), `chaos` (hostile,
+for tests) and `zloc`; earlier ones (dmap, zoom, pfx) are in the git history.
 
 ## Layout
 

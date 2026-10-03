@@ -3,7 +3,7 @@
 perf.py -- what the hint models do on real hardware: throughput and hardware counters of the
 scenarios of eval/bench.c (`bench --scenario`), single-threaded, per operation (make bench-perf).
 
-  perf.py --models nop zoom zloc [--suite main|stress] [--n 20000000] [--ops R] [--repeat K] [--only substr] [--out file.tsv]
+  perf.py --models nop zloc [--suite main|stress] [--n 20000000] [--ops R] [--repeat K] [--only substr] [--out file.tsv]
 
 Each run builds the tree (not counted), then times and counts one scenario phase with `perf stat
 --control` (bench.c enables the counters around that phase only). With --repeat K every run is done K
@@ -126,7 +126,7 @@ def median_run(model, scen, dist, q, n, ops, events, repeat, timeout=TIMEOUT, th
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--models", nargs="+", default=["nop", "zoom", "zloc"])
+    ap.add_argument("--models", nargs="+", default=["nop", "zloc"])
     ap.add_argument("--suite", choices=["main", "stress"], default="main")
     ap.add_argument("--n", type=int, default=20000000)
     ap.add_argument("--ops", type=int, default=20000000)
