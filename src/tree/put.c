@@ -91,13 +91,12 @@ static inline sp_key_t leaf_separator(sp_t *t, node_t *n, uint32_t mid)
 }
 
 /*
- * Move the upper half of the locked node n into the pre-locked private node s
+ * Move the entries of the locked node n from mid on into the pre-locked private node s
  * and link s in as n's right neighbour. The caller adds (s->lo, s) one level up.
  * The separator is copied for s->lo and for n->hi; n's old hi moves to s.
  */
-static inline void split_into(sp_t *t, node_t *n, node_t *s)
+static inline void split_into(sp_t *t, node_t *n, node_t *s, uint32_t mid)
 {
-    uint32_t mid = n->num / 2;
     sp_key_t sep = n->level ? node_ikeys(n)[mid] : leaf_separator(t, n, mid);
     node_init(s, n->level, key_own(sep), n->hi);
     SP_WR(s->owner, t->id);
@@ -111,6 +110,18 @@ static inline void split_into(sp_t *t, node_t *n, node_t *s)
         if (pl >= p + SP_PFX_STEP) node_leaf_heads_at(n, t->kf, pl);
     }
     SP_WR_REL(n->next, s);            /* s is fully built; a reader finding it sees it locked */
+}
+
+/*
+ * Where a full node splits, given that the new entry goes at `at`: at the median, except at the right end
+ * of a level when the entry goes after every other (keys that arrive in order: timestamps, counters). Then
+ * n keeps 90% (some room for keys that arrive a little late) and the new node, the level's last, takes the
+ * rest: a median split there would leave every node behind half full. Only the last node of a level splits
+ * so, so at most one node per level is below half full, and SP_MAX_HEIGHT's bound holds.
+ */
+static inline uint32_t split_point(const node_t *n, uint32_t at)
+{
+    return at == n->num && !n->next ? n->num - n->num / 10 : n->num / 2;
 }
 
 /* where key goes in the locked node n */
@@ -185,10 +196,11 @@ static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, uint64_t va
         sp_key_t ik = key;
         slot_t   is = {.val = val};
         for (unsigned lv = 0; lv < W; lv++) {
-            node_t *n = nd[lv], *s = pool[used++];
-            split_into(t, n, s);
-            node_t *dst = sp_key_lt(ik, s->lo) ? n : s;
-            node_insert_at(dst, node_lower_bound(t, dst, ik), ik, is, t->kf);
+            node_t  *n = nd[lv], *s = pool[used++];
+            uint32_t at = node_lower_bound(t, n, ik), mid = split_point(n, at);
+            split_into(t, n, s, mid);
+            if (sp_key_lt(ik, s->lo)) node_insert_at(n, at, ik, is, t->kf);   /* (at <= mid: the left part is n's first mid) */
+            else                      node_insert_at(s, at - mid, ik, is, t->kf);
             if (lv == 0) {
                 hint_split_t ev = {.left = n, .right = s, .succ = s->next, .left_lo = n->lo, .right_lo = s->lo, .right_hi = s->hi};
                 hint_on_split(&t->hint, &ev);
