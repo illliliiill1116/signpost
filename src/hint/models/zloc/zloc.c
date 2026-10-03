@@ -20,13 +20,6 @@ void hint_zloc_free_tree(void *p)
     free(tab);
 }
 
-static void free_alone(void *p) { free(p); }               /* a table whose sub-tables live on elsewhere */
-
-static void retire_alone(void *p)
-{
-    ebr_retire(p, free_alone);
-}
-
 static void retire_tree(zloc_tab_t *tab)
 {
     ebr_retire(tab, hint_zloc_free_tree);
@@ -374,95 +367,11 @@ static uint64_t bucket_end(uint64_t s, unsigned shift)
 
 static void relay_drop(zloc_relay_t *r)
 {
-    if (r->kind == ZLOC_COPY) free(r->dst);                 /* alone: the sub-tables it holds still belong to src */
     zb_drop(&r->b, 0);
-    free(r->trees);
     memset(r, 0, sizeof *r);
 }
 
 void hint_zloc_relay_abandon(hint_zloc_t *h) { relay_drop(&h->relay); }
-
-/* a leaf this entry of bucket [s, end) names holds keys there (a sub-table: some did when it was fitted). A node
-   that died and was used again elsewhere does not count: it must still overlap the bucket. */
-static int holds_keys(struct sp *t, const zloc_tab_t *top, uint64_t e, uint64_t s, uint64_t end)
-{
-    hint_node_t n;
-    if (hent_is_sub(e)) return 1;
-    node_t *c[2] = {node_from_index(hent_e_leaf(e)), node_from_index(hent_e_next(e))};
-    for (int i = 0; i < 2; i++)
-        if (c[i] && sp_node_read(t, c[i], &n) && n.level == 0 && n.num && zloc_proj(top, n.lo) < end &&
-            (!n.next || zloc_proj(top, n.hi) > s) && zloc_proj(top, n.last) >= s)
-            return 1;
-    return 0;
-}
-
-static int copy_dst(zloc_relay_t *r)
-{
-    zloc_tab_t *src = r->src;
-    size_t bytes = tab_bytes(r->nb, 0);
-    zloc_tab_t *d = aligned_alloc(SP_CACHE_LINE, bytes);
-    if (!d) return 0;
-    HINT_TOUCH_RANGE(d, sizeof *d);
-    memcpy(d, src, sizeof *d);
-    d->base = src->base + (r->off << src->shift);
-    d->nb = r->nb;
-    memcpy((zloc_lens_t *)zloc_lens(d), zloc_lens(src), sizeof(zloc_lens_t));
-    d->bad = 0;
-    r->dst = d;
-    return 1;
-}
-
-/* the top table gets twice the buckets (seek: after dropping the empty ones at its low end) */
-static void copy_start(hint_zloc_t *h, zloc_tab_t *top, int seek)
-{
-    zloc_relay_t *r = &h->relay;
-    if (2 * top->nb > ((uint64_t)1 << 28)) return;
-    memset(r, 0, sizeof *r);
-    r->kind = ZLOC_COPY;
-    r->src = top;
-    r->seek = seek;
-    r->nb = 2 * top->nb;
-    if (!seek && !copy_dst(r)) { memset(r, 0, sizeof *r); return; }
-    SP_WR(h->duty, 1);
-}
-
-static void copy_step(hint_zloc_t *h, struct sp *t, long budget)
-{
-    zloc_relay_t *r = &h->relay;
-    zloc_tab_t *src = r->src;
-    if (r->seek) {                                          /* a leaf read (a cache miss or two) costs 64 units, an entry copied 1 */
-        uint64_t stop = src->nb - 1;                        /* keep at least the last bucket (the keys arrive above it) */
-        for (; r->off < stop && budget > 0; r->off++, budget -= 64)
-            if (holds_keys(t, src, SP_RD_ACQ(src->e[r->off]), src->base + (r->off << src->shift), bucket_end(src->base + (r->off << src->shift), src->shift))) break;
-        if (budget <= 0 && r->off < stop) return;
-        if (r->off) r->off--;                               /* the keys of that leaf may start in the bucket below */
-        r->seek = 0;
-        r->nb = r->off ? (src->nb - r->off) + (src->nb - r->off) / 4 + 1   /* what is left, a quarter to grow into (as a fit) */
-                       : 2 * src->nb;
-        if (!copy_dst(r)) { hint_zloc_relay_abandon(h); return; }
-    }
-    for (; r->drop < r->off && budget > 0; r->drop++, budget--) {                /* dropped buckets: their sub-tables go */
-        uint64_t e = SP_RD_ACQ(src->e[r->drop]);
-        if (hent_is_sub(e) && push(&r->trees, &r->ntrees, &r->cap_trees, hent_sub_ptr(e))) { hint_zloc_relay_abandon(h); return; }
-    }
-    zloc_tab_t *dst = r->dst;
-    uint64_t upto = dst->nb - r->filled < (uint64_t)(budget > 0 ? budget : 0) ? dst->nb : r->filled + (uint64_t)(budget > 0 ? budget : 0);
-    HINT_TOUCH_RANGE(&dst->e[r->filled], (upto - r->filled) * sizeof(uint64_t));
-    for (; r->filled < upto; r->filled++) {                 /* the same bucket: entries and sub-tables move as they are */
-        uint64_t i = r->off + r->filled;
-        dst->e[r->filled] = i < src->nb ? SP_RD_ACQ(src->e[i]) : 0;
-    }
-    if (r->filled < dst->nb || r->drop < r->off) return;
-
-    zloc_tab_t *exp = src;
-    if (!__atomic_compare_exchange_n(&h->cur, &exp, dst, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { hint_zloc_relay_abandon(h); return; }
-    /* readers that still hold src go on through it; the sub-tables it shares with dst outlive it */
-    retire_alone(src);
-    for (size_t i = 0; i < r->ntrees; i++) retire_tree(r->trees[i]);
-    __atomic_fetch_add(&h->relays, 1, __ATOMIC_RELAXED);
-    r->dst = NULL;                                          /* published */
-    hint_zloc_relay_abandon(h);
-}
 
 /*
  * A fit in r of the whole tree (whole: replaces the top table), or of the bucket [rs, re) of a table at
@@ -555,7 +464,7 @@ static int fit_setup(zloc_relay_t *r)
         uint64_t base = r->kmin, kmax = r->kmax;
         if (kmax < base) kmax = base;
         uint64_t last = kmax + (kmax - base) / 4 < kmax ? UINT64_MAX : kmax + (kmax - base) / 4;   /* room for keys that keep growing */
-        return zb_table(b, base, last, b->n, b->f[0].leaf, 0, 0, b->n) ? 0 : -1;
+        return zb_table(b, base, last, b->n - r->first, b->f[0].leaf, 0, 0, b->n) ? 0 : -1;   /* sized for the leaves with keys */
     }
     if (b->n < 1 + SP_ZLOC_T || b->fp[b->n - 1] <= b->fp[1]) return -1;
     uint64_t last = b->fp[b->n - 1], room = (last - b->fp[1]) / 4;
@@ -642,6 +551,7 @@ static int fit_step(hint_zloc_t *h, zloc_relay_t *r, struct sp *t, long budget)
             if (r->at == b->n) { relay_drop(r); return 1; }  /* no keys at all */
             if (budget <= 0) break;
             r->kmin = zloc_proj_l(&r->lens, nn.first);
+            r->first = r->at;
             r->phase = ZLOC_KMAX;
             r->at = b->n;
             break;
@@ -749,9 +659,7 @@ static void duty(hint_zloc_t *h, struct sp *t)
 {
     zloc_tab_t *top = __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE);
     zloc_relay_t *r = &h->relay;
-    if (r->kind == ZLOC_COPY) {
-        copy_step(h, t, SP_ZLOC_RELAY_STEP);
-    } else if (r->kind == ZLOC_FIT) {
+    if (r->kind == ZLOC_FIT) {
         fit_step(h, &h->relay, t, SP_ZLOC_RELAY_STEP);
     } else if (SP_RD(h->refit)) {
         SP_WR(h->refit, 0);
@@ -788,10 +696,9 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
     if (kp >= top->base && ((kp - top->base) >> top->shift) >= top->nb) {          /* above the top table */
         if (count_bad(top, r, 16) && lock_struct(h)) {
             if (h->relay.kind == ZLOC_IDLE && __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE) == top) {
-                /* twice the buckets, unless that is already 4 times what the leaves call for (keys that leap
-                   over voids): then the whole tree is fitted again, by relay, which also compacts */
-                if (top->nb > 4 * SP_ZLOC_BPL * SP_RD(h->leaves) + 64) fit_start(h, 1, 0, 0, 0, 0, 0);
-                else copy_start(h, top, 1);
+                /* the whole tree fitted again: a quarter of room above, so keys that keep moving up (appends,
+                   windows) cost a fit per quarter of growth, about 7 units per leaf each time */
+                fit_start(h, 1, 0, 0, 0, 0, 0);
             }
             unlock_struct(h);
         }
@@ -804,7 +711,7 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
     if (!bad) return;
     if (!w.above) {                                         /* a crowded leaf-pair bucket: a table of its own */
         if (lock_struct(h)) {
-            if (h->relay.kind != ZLOC_COPY && !fit_target(h, w.s, w.tab->depth)) {   /* a copy moves sub-tables: wait */
+            if (!fit_target(h, w.s, w.tab->depth)) {
                 if (!hent_is_sub(SP_RD_ACQ(w.tab->e[w.b]))) fit_bucket(h, t, w.s, w.tab->depth, w.tab->shift, 0, 0);
             }
             unlock_struct(h);
@@ -815,7 +722,7 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
        to the leaves of its parent bucket, at once if they are few, else by relay */
     if (w.par && count_bad(w.tab, r, w.tab->nb / 4 < 8 ? 8 : w.tab->nb / 4) && lock_struct(h)) {
         uint64_t old = SP_RD_ACQ(w.par->e[w.pb]);
-        if (h->relay.kind != ZLOC_COPY && hent_is_sub(old) && hent_sub_ptr(old) == w.tab && !fit_target(h, w.ps, w.par->depth)) {
+        if (hent_is_sub(old) && hent_sub_ptr(old) == w.tab && !fit_target(h, w.ps, w.par->depth)) {
             fit_bucket(h, t, w.ps, w.par->depth, w.par->shift, old, w.tab->nb / SP_ZLOC_BPL > SP_ZLOC_DEEPEN_CAP / 2);
         }
         unlock_struct(h);

@@ -38,28 +38,20 @@
  *   refit                 bad landings of a sub-table (keys above its fitted range) are counted, one in
  *                         four (reader sampling); at a quarter of its bucket count, the sub-table is fitted
  *                         again to the leaves of its parent bucket: at once if it is small, else by relay.
- *   fit relay             a table fitted to the leaves of a key range (the whole tree, once it has doubled
- *                         since the top table was fitted or its top table has run far ahead of it; or one
- *                         bucket, see above). The leaves are listed
- *                         through the level-1 nodes above them (sp_node_kids: one read per hundred leaves
- *                         or so), a few nodes per step, the walk resuming each step from a fresh descent to
- *                         the key it had reached; the whole tree's range also needs its smallest and
- *                         largest key (sp_node_read of the first and last leaves that hold keys). Then the
- *                         tables are built a few buckets per step (an explicit stack, sub-tables as they
- *                         come), privately, and published with one CAS: the top table by replacing
- *                         h->cur, a bucket by locating it again from h->cur (what was there may have
- *                         changed meanwhile; then the work is dropped). Nothing is shared with the live
- *                         tables, so deepen and refit go on meanwhile (not on the relay's own bucket).
- *   copy relay            keys above the top table: a top table with twice the buckets of the same width,
- *                         the old entries copied, sub-tables moved over (the old array alone goes through
- *                         EBR), the new buckets empty until repairs fill them. A range that keeps moving up
- *                         (a sliding window) leaves a skeleton of empty leaves below (the tree keeps the
- *                         first leaf of every parent): so the relay first walks up from the lowest bucket
- *                         reading the leaf each entry names (sp_node_read: its key count; where keys live
- *                         at the low end, one read) and drops the buckets up to the first whose leaf holds
- *                         keys; then the rest gets a quarter more instead of twice. Sub-tables move, so
- *                         deepen and refit wait for it. A top table that already has 4 times the buckets
- *                         the leaves call for (keys that leap over voids) gets a fit relay instead.
+ *   fit relay             a table fitted to the leaves of a key range: the whole tree (once it has doubled
+ *                         since the top table was fitted, when keys arrive above the top table, or when keys
+ *                         appear outside the lens), or one bucket (see above). The leaves are listed through
+ *                         the level-1 nodes above them (sp_node_kids: one read per hundred leaves or so), a
+ *                         few nodes per step, the walk resuming each step from a fresh descent to the key it
+ *                         had reached; the whole tree's range also needs its smallest and largest key (the
+ *                         first and last leaves that hold keys: below a sliding window, many hold none). Then
+ *                         the tables are built a few buckets per step (an explicit stack, sub-tables as they
+ *                         come), privately, and published with one CAS: the top table by replacing h->cur, a
+ *                         bucket by locating it again from h->cur (what was there may have changed meanwhile;
+ *                         then the work is dropped). Nothing is shared with the live tables, so deepen and
+ *                         refit go on meanwhile (not on the relay's own bucket). The top table gets room
+ *                         above its keys for a quarter of their range: keys that keep moving up (appends,
+ *                         windows) cost a whole fit per quarter of growth, about 7 units per leaf each time.
  * Lens. A table works on 64-bit projections of the keys, and a projection that starts at the first key
  * byte says nothing when the keys share a long prefix (URLs, paths, composite keys: every key would land in
  * one bucket). So the hierarchy projects from an offset: a whole-tree fit reads the smallest and largest
@@ -155,23 +147,13 @@ typedef struct {
     size_t        nmade, cap_made;
 } zloc_build_t;
 
-enum { ZLOC_IDLE, ZLOC_COPY, ZLOC_FIT };
+enum { ZLOC_IDLE, ZLOC_FIT };
 enum { ZLOC_WALK, ZLOC_KMIN, ZLOC_KMAX, ZLOC_BUILD, ZLOC_PROBE };
 
-/* a relay (zloc.c); every field belongs to whoever holds h->building */
+/* a fit (zloc.c): h->relay, every field of which belongs to whoever holds h->building, or one done at once */
 typedef struct {
     int         kind;
-    zloc_tab_t *src;     /* the top table being replaced (copy; fit of the whole tree); compared, not read, after a fit starts */
-    /* copy */
-    zloc_tab_t *dst;     /* the new top table (NULL while seeking) */
-    uint64_t    off;     /* dst bucket j is src bucket off + j (src buckets below off are dropped) */
-    uint64_t    nb;
-    uint64_t    filled;  /* dst buckets [0, filled) are done */
-    uint64_t    drop;    /* src buckets [0, drop) have been searched for sub-tables to retire */
-    int         seek;    /* off is still being sought */
-    void      **trees;   /* sub-tables of dropped buckets: retired at publish */
-    size_t      ntrees, cap_trees;
-    /* fit */
+    zloc_tab_t *src;     /* the top table being replaced (a fit of the whole tree); compared, not read */
     int         whole;   /* the whole tree (replaces the top table); else bucket [rs, re) of a table at depth pd, width 2^psh */
     uint64_t    rs, re;
     unsigned    pd, psh;
@@ -180,6 +162,7 @@ typedef struct {
     uint64_t    resume;  /* the walk goes on from the level-1 node that covers the key with this projection */
     node_t     *walk;    /* the level-1 node that starts at resume, if the last step got there (checked before use) */
     size_t      at;      /* kmin / kmax: the fence reached */
+    size_t      first;   /* the first fence whose leaf holds keys (those below are a window's skeleton) */
     uint64_t    kmin, kmax;    /* projections of the smallest and largest key */
     zloc_lens_t lens;    /* the projection the relay works in: a whole-tree fit's own (ZLOC_PROBE), else the top table's */
     zloc_build_t b;
