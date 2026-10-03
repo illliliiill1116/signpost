@@ -113,7 +113,7 @@
 #define SP_ZLOC_RELAY_EVERY 8    /* zloc: while a relay runs, one landing that hit in this many (per thread) takes a step */
 #endif
 #ifndef SP_ZLOC_LENS_ROOM
-#define SP_ZLOC_LENS_ROOM 4      /* zloc: bytes of the keys' common prefix kept in its projections (zloc.h "Lens") */
+#define SP_ZLOC_LENS_ROOM 4      /* zloc: bytes of the keys' common prefix kept in its projections (zloc/tab.h "Lens") */
 #endif
 #ifndef SP_ZLOC_SET_CAP
 #define SP_ZLOC_SET_CAP 64       /* zloc: entries one split / unlink may rewrite while holding locks */

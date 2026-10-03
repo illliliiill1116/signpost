@@ -179,7 +179,7 @@ distributions through the `_u64` API.
      feedback slow path reads records (`sp_node_read` first/last); and the tree compares internal
      separators and leaf entries through their bytes (owned copies, records). The leaf's equal-head
      search was linear (up to 116 records per insert); now binary.
-   - zloc lens (zloc.h "Lens"): a whole-tree fit takes the common prefix of the smallest and largest key,
+   - zloc lens (zloc/tab.h "Lens"): a whole-tree fit takes the common prefix of the smallest and largest key,
      less `SP_ZLOC_LENS_ROOM` (4) bytes, and projects from there (`sp_key_proj_at`); keys outside the prefix
      project to 0 / `UINT64_MAX` (still monotone) and, once feedback sees such keys in the tree, the whole
      tree is fitted again. `prefix` at 10M (`eval/out/str-lens.tsv`): Cz1 0.34 -> 4.08 / 3.63 / 2.96 at 32 /

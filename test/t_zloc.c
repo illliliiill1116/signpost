@@ -119,7 +119,7 @@ static sp_key_ref lrec_key(uint64_t val, void *ctx)
 }
 
 /*
- * Keys that share a long prefix: the lens projects past it (zloc.h, "Lens"), else every key would have
+ * Keys that share a long prefix: the lens projects past it (zloc/tab.h, "Lens"), else every key would have
  * the same projection. Then keys below and above the prefix arrive: zloc must notice and fit the whole
  * tree again without one. Every lookup must find its key throughout.
  */
