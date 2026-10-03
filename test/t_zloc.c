@@ -199,16 +199,15 @@ int main(void)
     for (size_t i = 0; i < 400000; i++) { uint64_t c = rnd(&s) % 8; gets(t, &s, (c + 1) * (1ull << 37), 1ull << 22, 1); }
     check_model(t, 1, 1, "clusters");
 
-    /* appends far above the top table: the whole tree is fitted again by relay, with room above, and the
-       clusters below get sub-tables again (one at least each: they are far narrower than a top bucket) */
-    check_model(t, 1, 1, "before append");
+    /* appends far above the top table: it is extended by relay, and the clusters below keep their sub-tables */
+    size_t subs_before = check_model(t, 1, 1, "before append").subs;
     uint64_t k = 1ull << 44;
     for (size_t i = 0; i < 200000; i++) {
         sp_put_u64(t, (uint64_t)(k += 1 + rnd(&s) % 1000), i);
         if (i % 2 == 0) sp_get_u64(t, (uint64_t)(k - rnd(&s) % 100000), NULL);
     }
     gets(t, &s, 1ull << 44, k - (1ull << 44), 200000);
-    CHECK(check_model(t, 1, 0, "appended").subs >= 8, "appended: the clusters have no sub-tables");
+    CHECK(check_model(t, 1, 0, "appended").subs >= subs_before, "appended: sub-tables of live keys were dropped");
     CHECK(h->rebuilds == 1, "built %llu times: only the seed may build", (unsigned long long)h->rebuilds);
 
     /* deletes free leaves: entries may name dead or recycled nodes (allowed, a hint) but never start above their keys */
