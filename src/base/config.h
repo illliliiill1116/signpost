@@ -57,7 +57,7 @@
 #endif
 
 /*
- * Huge pages for the node arena (mem.c). A lookup touches a leaf, a hint table and (in a database) a
+ * Huge pages for the node arena (mem/arena.c). A lookup touches a leaf, a hint table and (in a database) a
  * record, all far apart: with 4 KB pages most of them also miss the TLB. The arena's chunks are 2 MB,
  * aligned to their size, and are madvise(MADV_HUGEPAGE)d, which is enough when the kernel's
  * transparent_hugepage setting is "madvise" or "always". Only a hint to the kernel: nothing depends on it.

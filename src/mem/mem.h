@@ -83,7 +83,7 @@ typedef struct { uint64_t magic; uint32_t id; } mem_chunk_hdr_t;
 
 extern char  *mem_chunks[MEM_CHUNK_MAX];
 extern size_t mem_nchunks;
-extern char  *mem_base;     /* chunk i is at mem_base + i * MEM_CHUNK_BYTES: one reserved range (mem.c) */
+extern char  *mem_base;     /* chunk i is at mem_base + i * MEM_CHUNK_BYTES: one reserved range (arena.c) */
 
 static inline uint32_t node_index(const node_t *n)
 {

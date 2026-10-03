@@ -5,7 +5,7 @@
  * caller's buffer, a record); a key the tree stores owns a copy, made by key_own, with exactly one owner:
  * a fence or a separator slot. Moving a key between owners moves the pointer and clears the source.
  * A copy replaced while readers may still hold it goes through EBR (key_retire); a node's fences are
- * freed with the node (mem.c, arena_free), after its grace period.
+ * freed with the node (mem/arena.c, arena_free), after its grace period.
  */
 #ifndef SP_TREE_KEYS_H
 #define SP_TREE_KEYS_H
