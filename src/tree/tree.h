@@ -1,0 +1,113 @@
+/*
+ * tree.h -- the index: SP levels of linked nodes, level 0 = leaves.
+ *
+ * Shape invariants (checked by sp_check, see check.c):
+ *   - every level is a chain of nodes whose fences tile [SP_KEY_MIN, SP_KEY_MAX);
+ *   - head[l] is the first node of level l (lo == SP_KEY_MIN);
+ *   - an internal entry (k, child) has k == child->lo, and the entries of level
+ *     l+1, read left to right, list exactly the nodes of level l, left to right;
+ *   - the top level (head[height-1]) is a single node: the root. It is a leaf
+ *     while height == 1. When the root splits, a new level is created at once.
+ *
+ * Growth. head[l] is written once, before `height` is raised past l, and never
+ * changes afterwards. `height` is published with a release store and read with
+ * an acquire load, so a reader that sees height == h also sees head[0..h-1]:
+ * that pair is the tree's whole "view". A reader holding an old (smaller)
+ * height is fine: it starts lower and walks right, which only costs hops.
+ * `height` changes only while the writer holds the lock of the old root.
+ */
+/*
+ * Concurrency model (the contract every later layer relies on; implemented in
+ * walk.h, get.c, put.c, del.c, scan.c):
+ *
+ *  - Readers take no locks and write nothing. They walk down with version
+ *    validation (descend), read a leaf optimistically, and validate it.
+ *  - A put first tries the FAST PATH: upgrade the leaf's lock with the version
+ *    the descent read (one CAS; if anything changed, the CAS fails and we
+ *    retry) and insert in place. No search is repeated under the lock.
+ *  - If the leaf is full, the SPLIT PATH decides, from the versions already
+ *    read, exactly which nodes the split will touch: levels 0..W-1 split and
+ *    level W (the lowest ancestor with room) absorbs the last separator. It
+ *    locks all of them by upgrading their read versions, top down, all or
+ *    nothing: a failed upgrade releases everything and retries, so writers
+ *    never wait on each other while holding a lock (no deadlock, no lock
+ *    order to get wrong). The split then runs to completion under those locks,
+ *    so the tree is structurally consistent whenever a lock is released.
+ *  - If every ancestor is full (W == height) the root splits and a new root
+ *    level is created. That is decided under the old root's lock and
+ *    re-checked against `height` once it is held.
+ *  - A delete removes the entry from its leaf under the leaf's lock. If that
+ *    empties the leaf (and SP_FEAT_UNLINK), the leaf is unlinked instead: the
+ *    same all-or-nothing upgrade takes the leaf, its left sibling and its
+ *    parent; the parent drops the separator, the sibling absorbs the leaf's
+ *    range (hi, next) and the leaf is marked SP_LEVEL_DEAD. Only a leaf with a
+ *    left sibling under the SAME parent is unlinked (nodes never merge across
+ *    parents, and the first child of a level keeps its place), so separators
+ *    above the leaf level stay exact. Internal nodes are never unlinked: once
+ *    in the tree, one stays there for good (which is what lets a hint name a
+ *    node on any level, hint.h).
+ *  - A reader cannot land on an unlinked node through a validated pointer: the
+ *    pointer lives in a node (parent or left sibling) that is locked, hence
+ *    version-bumped, by the same unlink. Stale holders fail their validation.
+ *  - Every public operation runs between ebr_enter and ebr_exit (mem.h). An
+ *    unlinked node is handed to node_retire and goes back to the arena only
+ *    after every operation that could have seen it has finished. Node memory is
+ *    type-stable and versions never restart, so even a pointer that outlives
+ *    its epoch reads nodes, never garbage pages.
+ */
+#ifndef SP_TREE_H
+#define SP_TREE_H
+
+#include "signpost.h"
+#include "node/node.h"
+#include "mem/mem.h"
+#include "hint/hint.h"
+#include "tree/keys.h"
+
+/*
+ * The operations on internal keys (key.h); the public API (signpost.h) builds keys and calls these.
+ * sp_scan_key writes values, and, if keys is not NULL, each entry's head (the key, in a tree of 8-byte keys).
+ */
+int    sp_get_key(sp_t *t, sp_key_t key, uint64_t *val);
+int    sp_put_key(sp_t *t, sp_key_t key, uint64_t val, uint64_t *old);
+int    sp_del_key(sp_t *t, sp_key_t key, uint64_t *old);
+size_t sp_scan_key(sp_t *t, sp_key_t from, uint64_t *vals, uint64_t *keys, size_t max);
+
+/* operation types, for the landing meter */
+enum { SP_OP_GET, SP_OP_PUT, SP_OP_DEL, SP_OP_N };
+
+#if SP_FEAT_METER
+typedef struct {
+    uint64_t outcome[SP_OP_N][5];                    /* by SP_OBS_* */
+    uint64_t hops[SP_OP_N][SP_HINT_MAX_HOPS + 1];    /* SP_OBS_WALKED only: how many steps right */
+    uint64_t loads[SP_OP_N];                         /* model loads, see HINT_COUNT_LOAD */
+    uint64_t levels[SP_OP_N];                        /* HIT / WALKED only: sum of the candidates' levels (steps down) */
+    uint64_t up[SP_OP_N];                            /* HIT / WALKED from a candidate above the leaves */
+    uint64_t up_hit[SP_OP_N];                        /* of those, HIT (no step right) */
+    uint64_t up_near[SP_OP_N];                       /* of those, HIT or one step right */
+} sp_meter_t;
+#endif
+
+struct sp {
+    unsigned height;                 /* number of levels, >= 1; SP_RD_ACQ / SP_WR_REL */
+    node_t  *head[SP_MAX_HEIGHT];
+    uint16_t id;                     /* stamped into node->owner */
+    sp_kfn_t kfs;                    /* key_of, and its context */
+    const sp_kfn_t *kf;              /* &kfs, or NULL: 8-byte keys only (node.h) */
+    size_t   unlinked;               /* leaves unlinked so far (statistics); atomic add */
+    sp_hint_t hint;
+#if SP_FEAT_METER
+    sp_meter_t meter;
+#endif
+};
+
+/* check.c: verify every structural invariant; returns 0 or -1 with a message in err */
+typedef struct {
+    unsigned height;
+    size_t   nodes[SP_MAX_HEIGHT];   /* per level */
+    size_t   keys;                   /* entries in the leaves */
+    size_t   unlinked;               /* leaves unlinked since the tree was created */
+} sp_stats_t;
+int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen);
+
+#endif

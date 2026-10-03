@@ -1,0 +1,174 @@
+# Leaf layout: prefix truncation and head width (phase 3 design)
+
+Status: decisions [L1] to [L4] taken as recommended (2026-10-03). 3a, 3b and 3c done (results under
+"Phases and gates"; 3c chose W = 4); 3d only if needed. Follows docs/keys.md (phases 1 and 2 done).
+
+## Why
+
+Two problems are left after phase 2, both on the tree's side (the hint models are not involved):
+
+1. **Speed when keys share bytes.** A leaf keeps the first 8 bytes of each key (its head). Where keys share
+   a prefix, the heads are equal and every comparison reads the record (leaves) or the owned copy of a
+   separator (internal nodes). `bench-str`, 10M keys, `prefix` 32 B (`eval/out/str.tsv`, `str-lens.tsv`):
+   gets are level with FB+-tree since the zloc lens (4.08 vs 4.14), but load is 1.16 vs 2.80 and YCSB A
+   2.29 vs 3.38: an insert has to find its position in the leaf, and that is where the records are read.
+2. **Memory.** The nodes take 25.9 bytes per key (2M random 32-byte keys in records: leaf fill 69.6%,
+   2048-byte nodes, `SP_CAP` 116). A leaf entry is 17 bytes: head 8, value 8, tag 1. The index's share of
+   the resident memory in `bench-str` (RSS minus the records, so rough; `rand` 32 B): signpost about 25 B/key, ART about
+   the same, FB+-tree and HOT about half.
+
+Shared prefixes are not a special case to optimize for: inside one leaf the keys always share the bytes
+that the leaf's two fences share, and the more keys a tree holds the narrower each leaf and the longer that
+prefix. Random keys share about 2 bytes per leaf at a few million keys (24763 leaves for 2M keys); URLs, paths, composite keys
+(`tenant|time`) and the high bytes of integers share far more. With nothing shared, everything here
+reduces to what the tree does today.
+
+## What the others do
+
+B-trees cut the prefix that a node's fences share (prefix truncation: WiredTiger, InnoDB, LMDB) and make
+separators no longer than they need to be (suffix truncation, Bayer and Unterauer's prefix B-trees). Tries
+compress paths (ART, HOT) or slice the key into 8-byte layers (Masstree). FB+-tree keeps a few feature
+bytes per slot taken after the node's common prefix, and the record pointer.
+
+## The pieces
+
+### P1. Shortest separators (suffix truncation)
+
+When a leaf splits, the separator today is the whole first key of the right half. It need only be greater
+than the last key of the left half and no greater than the first of the right: the shortest such string is
+the first key of the right half cut after the first byte where the two differ (`cpl + 1` bytes). For random
+32-byte keys that is 3 to 4 bytes instead of 32, so the separator fits in a fence head: no owned copy (no
+malloc, no EBR), and comparisons against it never read memory. Costs a read of the two records at split time.
+
+Separators become fences (`lo` of the right leaf, `hi` of the left) and internal keys; none of these has
+to be a real key. Only for trees with records: the separators of a tree of 8-byte keys already fit in a head.
+
+### P2. A prefix per node (prefix truncation)
+
+A node's prefix length `p` is the length of the common prefix of its fences `lo` and `hi` (0 for a node at
+either end: `SP_KEY_MIN` and `SP_KEY_MAX` share nothing). Every key in `[lo, hi)` shares those `p` bytes, so
+the node stores each key's head from byte `p` on instead of from byte 0. A search computes the probe's head
+at `p` once per node (`sp_key_head(key, p)`, the caller's bytes) and compares heads as today.
+
+- `p` lives in the header, written with the heads and read under the node's version like everything else:
+  an optimistic reader that saw a stale `p` with new heads fails validation.
+- A leaf's fences change in two places only. A **split** narrows the left leaf (its `hi` becomes the
+  separator), so its `p` can only grow; the new right leaf gets its own. A head taken at a larger `p` needs
+  bytes past the old head, so the heads of a leaf whose `p` grew are taken again from the records (keys
+  shorter than `p + 8` need nothing). That is up to one record read per entry per split, issued together so
+  the misses overlap, about 2 record reads per insert spread over all inserts (a split every ~58 inserts at
+  the measured fill). An **unlink** (only of an emptied leaf, del.c) widens the left neighbour, so its `p` can
+  only shrink, and the bytes in front of the old heads are the prefix itself: heads are shifted, nothing read.
+- With P1 the fences are short, so `p` is usually set by the bytes that really discriminate.
+- Internal nodes get the same: their keys (16 bytes: head + pointer|length) take their head at the node's
+  `p`, so routing compares heads where today it compares owned copies byte by byte. Internal nodes are 2% of
+  the nodes, so this is for speed only.
+
+### P3. Narrower heads (memory)
+
+Once heads start after the node's prefix, fewer bytes discriminate as well as 8 did from byte 0. A leaf
+entry with a head of W bytes (still the tag and the value):
+
+| W | entry | `SP_CAP` (2048 B node) | node bytes per key at 69.6% fill |
+|---|---|---|---|
+| 8 (today) | 17 B | 116 | 25.9 (measured) |
+| 4 | 13 B | 152 | about 20 (-22%) |
+| 2 | 11 B | 179 | about 17 (-34%) |
+
+Narrower heads tie more often, and a tie reads the record. That costs only where the leaf needs the order
+of keys: an insert's position, a scan's start. A get goes through the tags and reads the record of a
+matching entry in any case (a long key is only known equal from its record, phase 2a), so it does not care.
+Which W is right is for the measurements to say (gate below), not for this document.
+
+### Not here
+
+The value (8 bytes, the user's handle) is left as is. The fill factor (69.6%: random inserts split half
+full) would be the other big lever; redistributing on split was rejected earlier for its complexity, and
+this design does not bring it back.
+
+## Trees of 8-byte keys
+
+A tree without `key_of` has no records: its heads are its keys, and must stay whole. Such a tree keeps
+today's layout (8-byte heads from byte 0, `p` = 0, no P1), so nothing above touches it. The code is shared:
+the layout constants become a parameter of the leaf functions, instantiated twice the way the get / put fast
+paths already are for trees with and without `key_of` (phase 2a), so there is one set of functions and two
+sets of constants, not two node formats written out. That is the decision [L1].
+
+## Hint models
+
+Unaffected: they see leaves through `sp_node_read` (fences and first / last key, which come from the records
+or the heads behind the hint API) and keep projections of their own (zloc's lens). `lint-hint` stays as is.
+
+## Checks and tests
+
+`sp_check`: every leaf's `p` is at most the common prefix of its fences (0 for trees of 8-byte keys and
+for internal nodes); every head equals the key's bytes from
+`p` (through `key_of`); P1 separators lie strictly above the left leaf's last key and at or below the right
+leaf's first. Tests: `t_bytes` (prefixes, equal heads, lengths 1 and 255) runs as is; new cases for a leaf
+whose `p` grows at a split and shrinks at an unlink; tsan with concurrent splits and readers (`quick`).
+
+## Phases and gates
+
+Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byte keys) before the next:
+
+- **3a. P1, shortest separators.** Gate: no change for 8-byte keys; fewer owned copies; `rand` / `mixed`
+  not slower.
+  Done (`eval/out/str-3a.tsv`, 10M keys, against the build before): resident memory -11 to -48 MB (most at
+  128 B, where separators were longest); throughput within noise; trees of 8-byte keys take the old path.
+- **3b. P2 in leaves.** Gate: `prefix` load and A close to FB+-tree; `rand` / `mixed` not slower (the
+  split's record reads are the risk).
+  Done (`eval/out/str-3b2.tsv`): `prefix` 32 B load 1.13 -> 2.47 (FB+-tree 2.80), A1 2.24 -> 3.07
+  (3.38), E1 1.24 -> 2.44 (1.33); 128 B load 0.89 -> 1.70 (1.65), A1 1.65 -> 2.26 (2.28). `rand` / `mixed`
+  level. A first version kept `pfx` equal to the fences' common prefix and took the heads again at every
+  split where it grew: random keys grow it by a byte at nearly every split, which cost 4-7% of load at
+  128 B for no better heads. So `pfx` is at most the common prefix, and a split takes the heads again only
+  once the fences share `SP_PFX_STEP` (4) bytes more than `pfx` (node.h).
+- **3c. P3, narrower heads.** Gate: node memory down by about the table above, and throughput on `rand`,
+  `mixed`, `prefix` within noise or better, at each length. If no W passes, heads stay 8 bytes and phase 3
+  still keeps 3a and 3b.
+  Done: `SP_LEAF_HEAD_BYTES` (config.h, default 4) is the head width of trees with records; trees of
+  8-byte keys keep 8. Leaf functions take the tree's kf and derive the width from it (`SP_LW`), so the
+  fast paths (get, put, and now scan, compiled per tree kind) see constants. Measured at 10M keys against
+  3b (`eval/out/str-3c.tsv`, `str-3c3.tsv`):
+  - W = 4 (capacity 152): resident memory -54 to -63 MB on every dataset (`rand` 32 B: 835 -> 781 MB,
+    the index's share about -24%); load +1 to +19%; E (scans) +1 to +11%; A level; Cz1 level at 32 B,
+    -2 to -3% at 128 B on `rand` / `mixed`, and -5 to -13% on `prefix` 128 B (three runs; a uniform-get
+    microbenchmark on such keys does not reproduce it: 3c there takes 5% fewer cycles per get).
+  - W = 2 (capacity 180): another -30 to -35 MB, but load -50% and A -30%: insert positions tie on two
+    bytes and read records. Rejected.
+  - Two things the first version got wrong, both found by measuring: values first in the leaf (one
+    offset for both widths) put the tags out of the header's cache line, -7% on gets of 8-byte keys, so
+    the order is tags, heads, values again, with the values' offset per width; and scan, not compiled per
+    tree kind, decided the width at every head and reloaded `t->kf` after every acquire load: +21%
+    instructions per scan until it was.
+  - Trees of 8-byte keys (xbench YCSB 20M, against 3b): get +1.3% instructions per operation; throughput
+    within 0 to 3% (get at 8 threads -4% in 4 of 4 rounds, noisy).
+- **After 3c: the record compare.** YCSB at 100M (`eval/out/ycsb-100M.tsv`) left the memory of trees of
+  8-byte keys as the gap (about 25 B per key in the nodes, against 9-14 for the others). Building the same
+  keys as a tree with records (`xbench --index NAME+key`: the record holds the key big-endian) takes 3c's
+  layout: at 20M, 815 -> 704 MB (-14%). It first cost C -23% and A -34 to -54%, which showed two things true
+  of every tree with records: an update took the lock and then read the record under it (a hot leaf
+  serialized on a cache miss), and the record compare of every found get was out of line, about 145
+  instructions more per get than a tree of 8-byte keys (counted by single-stepping), which also cuts how
+  many gets the CPU overlaps. Now an update is found as a get finds it (optimistically, the record read
+  after validating) and the lock is taken with that version; the compare is inline and on the record's
+  bytes (`node_record_eq_`). Trees of 8-byte keys are unchanged (their copy never reaches it).
+  - `NAME+key` against the tree of 8-byte keys, YCSB 20M: load +5%, C -3 to +2%, E level, A -14 to -19%:
+    an update must read the old record to know its key, where a whole 8-byte head is the key. So for
+    integer keys, records trade 14% of the memory for a fifth of the update throughput; both stay available
+    (`sp_new` with or without `key_of`).
+  - Byte-string keys (`eval/out/str-upd.tsv`, 10M, rand / prefix x 32 / 128 B, against 3c): C +1 to +27%,
+    A +4 to +25% (one +69%), load level, E1 and E8 level, E16 -6% (two of two reruns at `rand` 32).
+- **3d. P2 in internal nodes,** only if routing still shows in the profile after 3b.
+
+## Decisions
+
+- **[L1]** Trees of 8-byte keys keep today's layout; P1 to P3 apply to trees with records (one set of leaf
+  functions, two sets of constants). Recommended: yes. The other way is one layout for both, which either
+  gives 8-byte keys records to read (they have none) or gives record trees no memory gain.
+- **[L2]** Head width for trees with records: decided by the 3c measurements among 8, 4 and 2. Recommended:
+  try 4 first. Taken: 4.
+- **[L3]** When a split grows a leaf's `p`, take its heads again from the records (batched reads, about 2
+  per insert overall). Recommended: yes. The alternative, a `p` fixed when the leaf is made, costs nothing at
+  split time but would leave every leaf with the prefix of the first leaf, 0.
+- **[L4]** Shortest separators (P1). Recommended: yes; it is independent and small.

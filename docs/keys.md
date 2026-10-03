@@ -1,0 +1,196 @@
+# Keys: abstraction and API (phases 1 and 2 implemented)
+
+Status: design agreed (2026-10-03), not implemented. Decisions: **[D1]** maximum length 255 bytes (a one-byte
+length); **[D2]** key bytes live in the user's record (option A, with `sp_retire`); **[D3]** `sp_scan` returns
+values only; **[D4]** models get a default projection plus `sp_key_proj_at` and read-only key bytes;
+**[D5]** the fixed-width integer build is retired (proposed; integers are 8-byte keys).
+The leaf layout that uses this (prefix truncation, in-node key heads, memory) is the *next* design and is
+only sketched here where the key abstraction must anticipate it.
+
+## Goals
+
+- Keys of any length up to a fixed maximum (32, 64, 128 bytes are the target sizes) and strings, through
+  one code path. Integer keys are not a separate build any more.
+- Nothing tuned to a dataset: no dense-integer tricks, no fixed offsets into keys.
+- The hint interface stays small and model-neutral: models never see node layout or key storage.
+- Integer (8-byte) keys must cost what they cost today (gate for phase 1, below).
+
+## How other indexes handle string keys
+
+| index | in the node | full key | ordering inside a node |
+|---|---|---|---|
+| ART-OLC | radix nodes, compressed path prefix; leaves are tuple ids | loaded from the record to confirm | radix (implicit) |
+| HOT | discriminative bits per node; leaves are tuple ids | loaded from the record | trie on bits |
+| Masstree | 8-byte key slices (`uint64` + length), a B+tree per slice layer; longer keys go to a next layer, the rest of a key is a per-node suffix | in the tree (slices + suffix) | slice order |
+| FB+-tree | inner: common prefix (inline up to 224 B) + 4 "feature" bytes per key, column-wise for SIMD, anchors are pointers to keys; leaf: unsorted, 1-byte fingerprints + record pointers + bitmap | in the record | inner sorted, leaf unsorted |
+| LeanStore / Umbra B-trees | slotted page; prefix truncated by the page's fences; per slot a 4-byte head ("poor man's normalized key"), the rest in a heap | in the page | sorted slots |
+
+What they share, and what this design takes: (1) keys are compared as byte strings; (2) the node holds a
+short fixed-size piece of each key (head / feature / slice) after a common prefix, so most comparisons
+never leave the node; (3) the full key is touched only on a tie, either in the record (ART, HOT, FB) or in
+node-owned storage (Masstree, LeanStore).
+
+## The key model
+
+- A key is a byte string of length 1..`SP_KEY_MAX_LEN`, ordered by `memcmp` on the common length, then
+  shorter first (so a prefix sorts before its extensions). **[D1]** `SP_KEY_MAX_LEN` = 255 (the length fits a
+  byte).
+- Integers are keys too: a `uint64_t` is its 8 bytes big-endian, so their order is numeric order.
+  Convenience wrappers take a `uint64_t`. Every `uint64_t` is a valid key (today 0 and `UINT64_MAX` are
+  reserved; they no longer need to be).
+- Sentinels are not keys: the leftmost node's lower fence is "−∞" (the empty string), the rightmost
+  node's upper fence is "+∞" (a flag). Users never see them.
+
+### The one primitive everything uses
+
+`head(k, off)`: the 8 bytes of k starting at byte `off`, big-endian, zero-padded past the end, as a
+`uint64_t`. For any keys a, b with a common prefix of length `off`:
+`head(a, off) < head(b, off)` ⇒ `a < b`, and equal heads mean "compare the rest" (bytes beyond `off+8`,
+then lengths). Fences, projections and the later leaf layout are all built on it. For an 8-byte integer
+key, `head(k, 0)` *is* the key, so integer comparisons never go further.
+
+## Ownership of the key bytes **[D2]**
+
+Option A — in the user's record (what ART, HOT and FB do). A value is a record handle; at `sp_new` the user
+registers `key_of(value) -> (ptr, len)`. The tree stores heads in nodes and reads the record only on a tie.
+No key bytes are duplicated.
+- Contract: the bytes `key_of` returns for a stored value must not change and must stay readable until the
+  tree says the value is no longer reachable. Updates and deletes replace or remove a value; the old
+  record may still be compared against by a concurrent operation. So the API gives the user a deferred
+  free: `sp_retire(t, value, free_fn)`, run through the tree's EBR once no operation can see it.
+  (IndexResearch ignores reclamation and the harness never frees records; the rule is still part of the API.)
+
+Option B — the tree owns a copy of each key (Masstree-like). Self-contained, values are opaque 64-bit,
+no extractor, no reclamation rule for the user. Costs one key copy per entry (the bytes beyond the in-node
+head), so memory grows with key length, which is exactly what we want to avoid for 64–128-byte keys.
+
+Chosen: **A**, with the in-node head making the record touch rare: a key whose bytes all fit in the
+node (any key of ≤ prefix + 8 bytes, e.g. every 8-byte integer) never calls `key_of`.
+
+## Public API
+
+```c
+typedef struct { const void *p; size_t len; } sp_key_ref;
+typedef sp_key_ref (*sp_key_of_fn)(uint64_t value, void *ctx);
+
+sp_t *sp_new(sp_key_of_fn key_of, void *ctx);      /* key_of may be NULL: then every key must fit in the node (<= 8 bytes) */
+void  sp_free(sp_t *t);
+
+int    sp_get(sp_t *t, const void *key, size_t len, uint64_t *val);   /* 1 found, 0 not */
+int    sp_put(sp_t *t, const void *key, size_t len, uint64_t val);    /* 1 inserted, 0 updated, -1 bad key; key == key_of(val) (asserted in debug builds) */
+int    sp_del(sp_t *t, const void *key, size_t len);                  /* 1 removed, 0 absent, -1 bad key */
+size_t sp_scan(sp_t *t, const void *from, size_t len, uint64_t *vals, size_t max);   /* [D3] */
+void   sp_retire(sp_t *t, uint64_t val, void (*free_fn)(uint64_t));   /* option A only */
+
+/* integer keys: 8 bytes big-endian */
+int    sp_get_u64(sp_t *t, uint64_t key, uint64_t *val);
+int    sp_put_u64(sp_t *t, uint64_t key, uint64_t val);
+int    sp_del_u64(sp_t *t, uint64_t key);
+size_t sp_scan_u64(sp_t *t, uint64_t from, uint64_t *vals, size_t max);
+```
+
+**[D3]** `sp_scan` returns values only: every value is a record that carries its key, and a scan then reads
+no records (as the external indexes' scans).
+
+## Inside the tree
+
+- `sp_key_t` stops being a value that can be copied anywhere. Two internal forms:
+  - a *probe*: the search key as given (pointer, length) plus `head(k, 0)` computed once per operation;
+  - a *fence*: a node's lo / hi, stored as an inline 8-byte head in the node header plus a pointer to
+    immutable, suffix-truncated fence bytes (the shortest string separating the two sides of a split), or
+    NULL when the head holds the whole fence. Fence bytes are tree-owned, written once, and reclaimed
+    through EBR when a split or unlink replaces a node's hi.
+- Comparing a probe with a fence compares heads first; only equal heads read the fence bytes. On every
+  landing (`land_leaf`) the check `lo <= key < hi` is then two `uint64_t` compares in the common case.
+- Header: lo and hi become head (8 B) + pointer (8 B) each, i.e. +16 bytes over today's 40, which costs
+  about one entry per leaf at today's layout. (The leaf layout design will revisit this.)
+- Stored copies of keys that dangle once keys have length, and what replaces them:
+  `node.lo/hi` → fences; `hint_split_t` / `hint_unlink_t` fences and `hint_node_t.lo/hi/first/last` →
+  references valid during the call; `hint_fence_t.lo`, `kmin/kmax` → projections; zloc's relay
+  `resume/kmin/kmax` and pfx's `key` → projections; scan's `cur` → a buffer owned by the scan.
+
+## Keys and the hint models **[D4]**
+
+Models already see keys only as opaque values plus `sp_key_proj(k) -> uint64_t`, which keeps them
+independent of storage. With byte strings the default projection is `head(k, 0)`. That is exact for
+8-byte integers and order-preserving for every key, but it collapses keys that share a long prefix
+(URLs, `user…`-style keys): many keys, one projection. Rather than pick an offset in the tree (that would
+be tuning to a dataset), the interface gives models what they need to learn their own:
+
+- `sp_key_proj(k)`: `head(k, 0)`, the default;
+- `sp_key_proj_at(k, off)`: `head(k, off)`, so a model that has seen that its keys share `off` bytes can
+  project past them;
+- `sp_key_len(k)` and `sp_key_bytes(k, off, buf, n)`: read-only access for models that want more;
+- `sp_key_from_proj(proj, off)`: the smallest key whose projection at `off` is `proj`, which a model hands
+  to `sp_node_cover` to search by projection (replaces zloc's cast of a projection back to a key).
+
+Rules: a key handle given to a model is valid only during the call; persistent model state holds
+projections, never key handles. Event structs carry fences as handles valid during the callback.
+
+## Lengths **[D1]**
+
+Targets are 32, 64 and 128 bytes. 255 covers those and leaves headroom with a one-byte length; 256 or
+longer would need a two-byte length everywhere a length is stored. (No numbers from production studies are
+quoted here until checked against the sources.)
+
+## Benchmarks (dataset-neutral)
+
+`make bench-str` (`eval/ext/sbench.cpp`): signpost (zloc, keys in the records through `key_of`) against
+ART-OLC, HOT and FB+-tree (IndexResearch's `String` specializations, built into `libindexes`), each in its
+own process, on keys generated from a fixed seed. Generators, each at 32, 64 and 128 bytes: `rand` (random
+bytes, no shared prefix), `prefix` (one shared random prefix of L/2 bytes, then random bytes) and `mixed`
+(lengths uniform in [L/2, 3L/2]). Bytes are 1..255 and no key is a prefix of another: HOT's string keys are
+NUL-terminated and ART-OLC requires a prefix-free set; both are properties of the competitors, not of
+signpost. Workloads as `bench-ycsb` (C zipf and uniform, A, E), at 10M keys. Integers keep the existing
+distributions through the `_u64` API.
+
+## Phases
+
+1. **Internal abstraction, integer keys only.** Done 2026-10-03: `sp_key_t` is an opaque one-word struct
+   (key.h), so the compiler rejects any comparison or arithmetic outside key.h; `SP_RD`/`SP_WR` are generic
+   atomics so a key goes through them like a word; the public API is `sp_*_u64`; zloc's relay state and pfx's
+   per-thread record hold projections; `lint-hint` forbids models `sp_key_u64` / `sp_key_from_u64`; the
+   32-bit key build is gone. Keys 0 and `UINT64_MAX` stay reserved until fences carry their own flags (phase 2).
+   Originally: Probes and fences with heads, the projection interface,
+   models moved to projections; still 8-byte keys, so every key fits in the node and `key_of` is never
+   called. Gate: eval-check identical to the baseline, `get1` and `put` within noise (same method as
+   before: one binary per variant, `dec.c` / `ins.c`), quick + tsan pass. The main risk is passing a
+   struct key by value through `land_leaf` and `get_fast`; measured before anything else is added.
+2. **Byte-string keys and the public API** ([D2], [D3]): fence bytes, `key_of`, `sp_retire`, the `_u64`
+   wrappers; the string xbench. 2a (keys, API, tests) done 2026-10-03:
+   - `sp_key_t` is 16 bytes (head; pointer | +inf flag | length); fences and separators are whole keys,
+     a key longer than 8 bytes owning a copy (`tree/keys.h`: one owner, moves clear the source, replaced
+     copies through EBR, fences freed with their node); `sp_check` verifies one owner per copy.
+   - leaves keep heads (8 bytes) and values; internal nodes keep whole keys (header 56 bytes, leaf
+     capacity 116, internal 83). Equal heads read the record through `key_of`, only on a validated node.
+   - `sp_put` / `sp_del` hand back the replaced / removed value (`old`), for `sp_retire`.
+   - values are published with release and read with acquire where their record may be read (tsan found
+     the relaxed version: correct on x86 only).
+   - every u64 is a key now; trees without `key_of` take a copy of the get / put fast paths with
+     `key_of` known to be absent.
+   - cost on 8-byte keys (xbench ycsb 20M, against the phase-1 binary): load equal, single-thread get
+     -4% (uniform) / -8% (zipf), YCSB A 1 thread -3%; structural (16-byte fences, header, internal fanout).
+   2b (string xbench) done 2026-10-03, `eval/out/str.tsv` (10M keys; Mops; zloc and nop are signpost):
+   - `rand` / `mixed`, every length: zloc is level with the best of ART, HOT, FB+-tree on gets and A
+     (Cz1 4.6 vs 4.4-4.5 at 32 B; 3.7-3.8 vs 3.5-3.9 at 128 B), first on E (scans, 1.6-2.4x FB+-tree),
+     load behind ART only. Memory: about ART's, 100-160 MB above HOT and FB+-tree.
+   - `prefix` (every head equal): zloc 0.34-0.38 Cz1 against 3.5-4.4 for the others; nop (no model)
+     1.5-2.0. Two causes: zloc's projections are all equal, so it mispredicts every operation and its
+     feedback slow path reads records (`sp_node_read` first/last); and the tree compares internal
+     separators and leaf entries through their bytes (owned copies, records). The leaf's equal-head
+     search was linear (up to 116 records per insert); now binary.
+   - zloc lens (zloc.h "Lens"): a whole-tree fit takes the common prefix of the smallest and largest key,
+     less `SP_ZLOC_LENS_ROOM` (4) bytes, and projects from there (`sp_key_proj_at`); keys outside the prefix
+     project to 0 / `UINT64_MAX` (still monotone) and, once feedback sees such keys in the tree, the whole
+     tree is fitted again. `prefix` at 10M (`eval/out/str-lens.tsv`): Cz1 0.34 -> 4.08 / 3.63 / 2.96 at 32 /
+     64 / 128 B (FB+-tree 4.14 / 3.97 / 3.52, HOT 4.41 / 4.24 / 3.67); load 1.16 (FB+-tree 2.80), A1 2.29
+     (3.38), E1 1.29 (1.33): what is left is the tree's (separators and leaf entries compared through their
+     bytes), for phase 3.
+     eval-check unchanged (no u64 scenario has a common prefix over 4 bytes). One offset for the whole
+     hierarchy: a big shared-prefix cluster plus a few keys far outside it falls back to offset 0
+     (t_zloc "lens outside"); an offset per sub-table would cover that.
+3. **Leaf layout**: docs/leaf.md (shortest separators, a prefix per leaf, 4-byte heads for trees with
+   records). Done 2026-10-03.
+
+**[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
+(A 32-bit build would only save memory that the leaf layout design addresses anyway.)

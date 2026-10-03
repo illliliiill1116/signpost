@@ -1,0 +1,49 @@
+# signpost
+
+An ordered index (B+tree shape, lock-free readers) built layer by layer. Key width,
+reclamation scheme, hint model and other features are compile-time switches; every
+switch is documented in [src/base/config.h](src/base/config.h).
+
+## Layout
+
+Each directory depends only on the ones above it in this list.
+
+| dir | what | depends on |
+|---|---|---|
+| `src/base/` | configuration, key type, version lock, atomics helpers | nothing |
+| `src/node/` | node layout and in-node operations (search, insert, shift, split) | base |
+| `src/mem/` | type-stable node arena and epoch-based reclamation | base, node |
+| `src/hint/` | hint interface (`hint.h`) and the models behind it (`models/`) | base, node |
+| `src/tree/` | the index itself: `tree.c` create/destroy, `walk.h` descent and hint landing, `get.c` `put.c` `del.c` `scan.c`, `check.c` invariant checker | all of the above |
+| `include/` | the public API, `signpost.h` | |
+| `eval/` | hint evaluation: scenarios, scoring standard, regression baseline (`make eval`) | all of the above |
+| `test/` | one program per layer (`t_*.c`), auto-discovered | |
+
+## Adding a hint model
+
+1. Write `src/hint/models/<name>.h` providing `hint_<name>_t` and
+   `hint_<name>_{init,free,land}`, optionally `_feedback`, `_on_split`, `_on_unlink`
+   (contract: [src/hint/hint.h](src/hint/hint.h)). A model that is larger than one
+   file gets its own directory, `src/hint/models/<name>/`, with `<name>.h` as the entry.
+   A model talks to the tree only through that interface and the services in
+   [src/hint/types.h](src/hint/types.h) (`sp_leaf_snapshot`, `sp_node_read`, `sp_node_cover`; events
+   carry their fences as values): no tree headers, no `struct sp`, no node fields. If a model needs
+   something else from the tree, add a service there. `make lint-hint` (part of `make quick`) checks it.
+   Report the table memory the model reads and writes with `HINT_TOUCH` / `HINT_TOUCH_PAR` /
+   `HINT_TOUCH_RANGE` (hint/types.h): the evaluation charges the model for its cache misses with them.
+2. Add `SP_HINT_<NAME>` to [src/base/config.h](src/base/config.h) and one `#elif` to `hint.h`.
+3. Add a line to `FEATURE_SETS` in the Makefile. The whole suite then runs against it.
+
+The valid-start lemma (hint.h) means a model can only affect speed, never results. A
+candidate may be a node on any level, not only a leaf: the landing walks right and then down.
+`SP_HINT_CHAOS` is the hostile reference: a new model must pass everything chaos passes.
+
+## Build and test
+
+    make test            # build and run every test in MODE (release|debug|asan|tsan)
+    make quick           # the everyday check: debug + tsan, default features (zloc hint) and every other hint model
+    make matrix          # every mode x every feature set; slow, run before a release
+    make eval            # how good is each hint model? see eval/README.md (about 10 s per model)
+    make eval-check      # fail if the model under development regressed against eval/baseline/
+    make bench-perf      # real throughput and hardware counters per hint model (eval/README.md)
+    make bench-stress    # threads, latency of single operations, growth and hard keys (eval/README.md)

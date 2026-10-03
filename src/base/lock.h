@@ -1,0 +1,167 @@
+/*
+ * lock.h -- optimistic version lock (a seqlock word that also serves as a mutex).
+ *
+ * One 64-bit word per node:
+ *
+ *     bit 0        = 1 while a writer holds the node
+ *     bits 63..1   = version, +1 on every unlock  (so word += 1 flips bit 0 back and
+ *                    bumps the version in one step: 0b...10 -> lock -> 0b...11 -> unlock -> 0b...100)
+ *
+ * The word takes every value at most once per unlock, so "the word still equals
+ * what I read" proves that no writer has started or finished since.
+ *
+ * Reader protocol (never writes shared memory):
+ *
+ *     v = vl_load(&n->ctrl);            // a locked v is useless: retry or restart
+ *     ... read node fields (SP_RD) ...
+ *     if (!vl_valid(&n->ctrl, v)) ...   // fields may be torn: discard everything read
+ *
+ * Writer protocol, either
+ *     vl_upgrade(&n->ctrl, v)           // "lock it iff nobody touched it since I read v"
+ * or  vl_lock(&n->ctrl)                 // blind lock, when there is no version to go by
+ * then plain SP_WR stores, then vl_unlock.
+ *
+ * Why the orderings are what they are. The data fields are ordinary relaxed
+ * atomics, so all ordering between data and version comes from here.
+ *
+ *   vl_load    ACQUIRE load.  Pairs with the RELEASE in vl_unlock: if we read the
+ *              version written by unlock #k, we also see every data store made
+ *              before that unlock. Later data loads cannot move above it.
+ *
+ *   vl_valid   ACQUIRE *fence*, then a relaxed load.  The data loads must be
+ *              finished before the validating load looks at the word. An
+ *              acquire *load* would not give that: acquire only stops LATER
+ *              operations from moving earlier, and lets the earlier data loads
+ *              sink below it -- harmless on x86, a real torn-read bug on ARM/POWER.
+ *              The fence orders all earlier loads before all later loads.
+ *
+ *   vl_upgrade CAS with ACQ_REL on success, then a RELEASE fence.  The acquire
+ *              half keeps our reads/writes of node data after taking the lock
+ *              (and, symmetric with vl_load, pairs with the previous unlock).
+ *              The release half keeps the data loads made BEFORE the upgrade
+ *              from sinking below it: a writer that read `num` and then
+ *              upgrades relies on "the CAS succeeded" to mean "what I read was
+ *              current", exactly as vl_valid does for a reader.
+ *              The release fence is the writer half of a seqlock: the lock-bit
+ *              store must become visible BEFORE any data store that follows, or
+ *              a reader could see new data yet validate against the old, still
+ *              unlocked word. The CAS's own acquire does not order its store
+ *              against later stores; the fence does. (x86: both are free.)
+ *              Failure is RELAXED: nothing was acquired, the caller restarts.
+ *
+ *   vl_unlock  RELEASE store of word+1.  All data stores happen-before the new
+ *              version is observable. The read of the word is relaxed and
+ *              non-atomic in effect: only the lock holder writes it.
+ */
+#ifndef SP_LOCK_H
+#define SP_LOCK_H
+
+#include <stdint.h>
+#include "base/util.h"
+#include "base/touch.h"
+
+typedef uint64_t vlock_t;
+
+/*
+ * ThreadSanitizer does not model standalone fences (gcc rejects them under
+ * -fsanitize=thread), so the tsan build drops them. What tsan then checks is
+ * that no PLAIN (non-atomic) access to node data races with a writer -- which
+ * is exactly what the SP_RD/SP_WR discipline is for. The fence ordering itself
+ * is verified by the argument above and by the torn-read test on a weakly
+ * ordered machine, not by tsan.
+ */
+#if defined(__SANITIZE_THREAD__)
+#  define VL_FENCE(order) ((void)0)
+#else
+#  define VL_FENCE(order) __atomic_thread_fence(order)
+#endif
+
+#define VL_WRITER ((uint64_t)1)
+
+/*
+ * Backoff bounds for the spinning paths, in SP_CPU_RELAX() iterations. A pause is long on recent cores
+ * (~21 ns on Zen 5, ~40 cycles and up on Intel since Skylake), and the lock most waits are for is held
+ * for one value store (a quiet update) or one leaf insert, so the first waits are short. Measured on
+ * YCSB A, whose hottest key takes 12% of the operations: 64..1024 -> 4..256 gave +9% at 8 threads,
+ * +7% at 16 (2026-10-03).
+ */
+#ifndef VL_BACKOFF_MIN
+#define VL_BACKOFF_MIN 4
+#endif
+#ifndef VL_BACKOFF_MAX
+#define VL_BACKOFF_MAX 256
+#endif
+
+static inline uint64_t vl_load(vlock_t *l)
+{
+    SP_TOUCH(l, sizeof *l);                 /* the node header: every visit starts here (touch.h) */
+    return __atomic_load_n(l, __ATOMIC_ACQUIRE);
+}
+
+/* true iff nothing read since vl_load returned `v` can have been torn */
+static inline int vl_valid(vlock_t *l, uint64_t v)
+{
+    if (v & VL_WRITER)
+        return 0;
+    VL_FENCE(__ATOMIC_ACQUIRE);
+    return __atomic_load_n(l, __ATOMIC_RELAXED) == v;
+}
+
+/* optimistic read -> write lock, iff the word still equals `v`; 1 = now locked */
+static inline int vl_upgrade(vlock_t *l, uint64_t v)
+{
+    if (v & VL_WRITER)
+        return 0;
+    if (!__atomic_compare_exchange_n(l, &v, v | VL_WRITER, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return 0;
+    VL_FENCE(__ATOMIC_RELEASE);
+    return 1;
+}
+
+static inline void vl_backoff(int *b)
+{
+    for (int i = 0; i < *b; i++)
+        SP_CPU_RELAX();
+    if (*b < VL_BACKOFF_MAX)
+        *b *= 2;
+}
+
+/* spin until the lock bit is clear (call before retrying from a fresh version) */
+static inline void vl_wait(vlock_t *l)
+{
+    int b = VL_BACKOFF_MIN;
+    while (__atomic_load_n(l, __ATOMIC_RELAXED) & VL_WRITER)
+        vl_backoff(&b);
+}
+
+/* blind lock: for the few places that have no version to upgrade */
+static inline void vl_lock(vlock_t *l)
+{
+    int b = VL_BACKOFF_MIN;
+    while (!vl_upgrade(l, __atomic_load_n(l, __ATOMIC_RELAXED)))
+        vl_backoff(&b);
+}
+
+static inline void vl_unlock(vlock_t *l)
+{
+    uint64_t v = __atomic_load_n(l, __ATOMIC_RELAXED);
+    SP_ASSERT(v & VL_WRITER);
+    __atomic_store_n(l, v + 1, __ATOMIC_RELEASE);
+}
+
+/*
+ * Give the lock back WITHOUT bumping the version, restoring `v` (the value
+ * vl_upgrade was given). Only legal if the node was not modified: readers that
+ * validated across the lock/abort window saw nothing change, and they would be
+ * right. Saves needless restarts when a multi-node lock attempt fails half way.
+ * The one modification allowed: single atomic stores that change no key, count
+ * or position (a quiet update of a value, config.h SP_FEAT_QUIET_UPDATE); a
+ * reader sees each such word old or new, and everything else as it was.
+ */
+static inline void vl_abort(vlock_t *l, uint64_t v)
+{
+    SP_ASSERT(__atomic_load_n(l, __ATOMIC_RELAXED) == (v | VL_WRITER));
+    __atomic_store_n(l, v, __ATOMIC_RELEASE);
+}
+
+#endif
