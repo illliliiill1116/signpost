@@ -4,6 +4,7 @@
  *
  *   keys --dist uniform|cluster|loguni|... --n N --q R --out DIR
  *   keys --ycsb LOAD RUN --out DIR         (YCSB text files: "INSERT k" / "READ k" lines)
+ *   keys --sosd FILE --n N --q R --out DIR (a SOSD dataset: uint64 count, then sorted uint64 keys)
  *
  *   keys ... --ycsb-a RUN_A                (with --ycsb: YCSB's own workload A for a.bin)
  *   keys ... --ycsb-c RUN_C --ycsb-e RUN_E (with --ycsb: c.bin, RUN_C's reads; e.bin, workload E: a scan
@@ -14,6 +15,13 @@
  * ~ 1/r), and DIR/a.bin (YCSB workload A: R operations, half reads and half updates of zipf keys; an update
  * has bit 63 set). Each file is a uint64 count followed by that many uint64 keys. --ycsb takes the keys of
  * LOAD and the READ keys of RUN as zipf.bin (YCSB's own skew) and draws uniform.bin from the loaded keys.
+ *
+ * --sosd takes N + R/20 distinct keys spread evenly over the dataset (every k-th, which keeps its shape),
+ * loads N of them in random order and holds the rest back as E's inserts, and writes the files --ycsb does
+ * too, after YCSB's own workloads: c.bin (R zipf reads), a.bin, and e.bin (95% scans from a zipf key, of
+ * 1..100 keys; 5% inserts). The files' flags take bit 63 and a scan's length bits 56..62, so keys that
+ * reach 2^55 are shifted right until they fit (order kept; keys that become equal are merged), and the
+ * shift is reported. Keys are + 1 (key 0 is reserved in signpost).
  */
 #include <stdio.h>
 #include <string.h>
@@ -76,16 +84,38 @@ static uint64_t *ycsb_e(const char *path, uint64_t *n)
     return k;
 }
 
+/* a SOSD dataset's keys, distinct, shifted to fit the files (see above): *n of them, sorted */
+static uint64_t *sosd(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    uint64_t cnt;
+    if (!f || fread(&cnt, sizeof cnt, 1, f) != 1) { perror(path); exit(2); }
+    uint64_t *k = malloc(cnt * sizeof *k);
+    if (fread(k, sizeof *k, cnt, f) != cnt) { perror(path); exit(2); }
+    fclose(f);
+    unsigned sh = 0;
+    while (cnt && k[cnt - 1] >> sh >= ((uint64_t)1 << 55) - 1) sh++;
+    size_t m = 0;
+    for (size_t i = 0; i < cnt; i++) {
+        uint64_t x = (k[i] >> sh) + 1;
+        if (!m || x != k[m - 1]) k[m++] = x;
+    }
+    fprintf(stderr, "keys: %s: %llu keys, %zu distinct after a shift of %u\n", path, (unsigned long long)cnt, m, sh);
+    *n = m;
+    return k;
+}
+
 int main(int argc, char **argv)
 {
     size_t n = 20000000, r = 20000000;
     dist_t dist = D_UNIFORM;
-    const char *out = NULL, *yl = NULL, *yr = NULL, *ya = NULL, *yc = NULL, *ye = NULL;
+    const char *out = NULL, *sf = NULL, *yl = NULL, *yr = NULL, *ya = NULL, *yc = NULL, *ye = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--n") && i + 1 < argc) n = (size_t)atol(argv[++i]);
         else if (!strcmp(argv[i], "--q") && i + 1 < argc) r = (size_t)atol(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--ycsb") && i + 2 < argc) { yl = argv[++i]; yr = argv[++i]; }
+        else if (!strcmp(argv[i], "--sosd") && i + 1 < argc) sf = argv[++i];
         else if (!strcmp(argv[i], "--ycsb-a") && i + 1 < argc) ya = argv[++i];
         else if (!strcmp(argv[i], "--ycsb-c") && i + 1 < argc) yc = argv[++i];
         else if (!strcmp(argv[i], "--ycsb-e") && i + 1 < argc) ye = argv[++i];
@@ -94,7 +124,7 @@ int main(int argc, char **argv)
             for (int d = 0; d < D_NDIST; d++) if (!strcmp(argv[i + 1], dist_name((dist_t)d))) dist = (dist_t)d;
             if (dist == D_NDIST) { fprintf(stderr, "unknown dist %s\n", argv[i + 1]); return 2; }
             i++;
-        } else { fprintf(stderr, "usage: keys (--dist D --n N --q R | --ycsb LOAD RUN [--ycsb-a RUN_A]) --out DIR\n"); return 2; }
+        } else { fprintf(stderr, "usage: keys (--dist D --n N --q R | --sosd FILE --n N --q R | --ycsb LOAD RUN [--ycsb-a RUN_A]) --out DIR\n"); return 2; }
     }
     if (!out) { fprintf(stderr, "keys: --out DIR\n"); return 2; }
     rng_t rg = {12345};
@@ -123,6 +153,32 @@ int main(int argc, char **argv)
             put(out, "e.bin", e, ne);
             free(e);
         }
+    } else if (sf) {
+        size_t all, h = r / 20 + 1;
+        uint64_t *ks = sosd(sf, &all);
+        if (n + h > all) { fprintf(stderr, "keys: %s has %zu distinct keys, fewer than %zu\n", sf, all, n + h); return 2; }
+        size_t m = n + h;
+        uint64_t *pool = malloc(m * sizeof *pool);
+        for (size_t i = 0; i < m; i++) pool[i] = ks[(size_t)((double)i * all / m)];    /* every k-th: still sorted, distinct */
+        free(ks);
+        uint32_t *perm = perm_make(m, &rg);                 /* first n: the load, in this order; the rest: E's inserts */
+        nl = n;
+        load = malloc(n * sizeof *load);
+        for (size_t i = 0; i < n; i++) load[i] = pool[perm[i]];
+        pool_t p;
+        pool_init(&p, pool, m, 1);
+        for (size_t i = 0; i < n; i++) pool_add(&p, perm[i], 1);
+        for (size_t i = 0; i < r; i++) q[i] = query_key(&p, Q_ZIPF, &rg);
+        put(out, "zipf.bin", q, r);
+        put(out, "c.bin", q, r);
+        for (size_t i = 0; i < r; i++) q[i] = query_key(&p, Q_ZIPF, &rg) | (rng_next(&rg) & 1 ? UPDATE_BIT : 0);
+        put(out, "a.bin", q, r);
+        for (size_t i = 0, j = n; i < r; i++)
+            q[i] = rng_next(&rg) % 20 == 0 && j < m ? pool[perm[j++]] | UPDATE_BIT
+                                                    : query_key(&p, Q_ZIPF, &rg) | (1 + rng_next(&rg) % 100) << SCAN_SHIFT;
+        put(out, "e.bin", q, r);
+        free(perm);
+        pool_free(&p);
     } else {
         uint64_t *pool = pool_make(dist, n, &rg);
         uint32_t *perm = perm_make(n, &rg);
