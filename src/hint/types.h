@@ -23,22 +23,22 @@ enum {
 };
 
 /*
- * Dependent memory loads a model makes inside hint_land (table header, entry, sub-table ...), counted
- * when SP_FEAT_METER is on so the evaluation can charge the model for its own lookups. Models call
- * HINT_COUNT_LOAD() once per load that depends on the previous one; it compiles to nothing otherwise.
- */
-/*
  * HINT_TOUCH(p) / HINT_TOUCH_PAR(p): the model's memory accesses, for the evaluation's cache model
  * (base/touch.h): one per table word a landing reads (header, entry, sub-table ...), and in the slow
  * paths for the entries it writes; HINT_TOUCH_RANGE for a whole new table. HINT_TOUCH is a dependent
  * access (its address came from the previous one), HINT_TOUCH_PAR one issued alongside the previous
- * access (two independent probes overlap their misses). Separate from HINT_COUNT_LOAD, which feeds the
- * older `loads` / `visits` columns. Compile to nothing without SP_FEAT_METER.
+ * access (two independent probes overlap their misses). Compile to nothing without SP_FEAT_METER.
  */
 #define HINT_TOUCH(p)             SP_TOUCH((p), sizeof *(p))
 #define HINT_TOUCH_PAR(p)         SP_TOUCH_PAR((p), sizeof *(p))
 #define HINT_TOUCH_RANGE(p, len)  SP_TOUCH((p), (len))
 
+/*
+ * Dependent memory loads a model makes inside hint_land (table header, entry, sub-table ...), counted
+ * when SP_FEAT_METER is on so the evaluation can charge the model for its own lookups (the older
+ * `loads` / `visits` columns). Models call HINT_COUNT_LOAD() once per load that depends on the previous
+ * one; it compiles to nothing otherwise.
+ */
 #if SP_FEAT_METER
 extern __thread uint32_t hint_loads_tl;
 #  define HINT_COUNT_LOAD() (hint_loads_tl++)
@@ -47,15 +47,11 @@ extern __thread uint32_t hint_loads_tl;
 #endif
 
 typedef struct {
-    uint8_t  loads;     /* model loads in this landing (SP_FEAT_METER builds only; saturates at 255) */
-    node_t  *cand;      /* what hint_land returned (may be stale; do not dereference) */
-    node_t  *leaf;      /* the leaf that really covered the key, validated */
-    node_t  *above;     /* the node one level above it that the operation went through (lo <= key < hi when
-                           it was read; may have split since); NULL if none: the landing named the leaf itself,
-                           or the tree has one level. Free knowledge for a model that names nodes above the leaves */
+    node_t  *leaf;      /* the leaf that really covered the key, validated (NULL: the operation ended in a split or an unlink) */
+    uint8_t  outcome;   /* SP_OBS_* */
     uint8_t  hops;      /* steps right, on every level together */
     uint8_t  level;     /* the candidate's level: steps down after landing (0 = it was a leaf) */
-    uint8_t  outcome;
+    uint8_t  loads;     /* model loads in this landing (SP_FEAT_METER builds only; saturates at 255) */
 } hint_obs_t;
 
 /*

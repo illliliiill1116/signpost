@@ -37,9 +37,11 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
 #define SP_LW(kf)   ((kf) ? (unsigned)SP_REC_W : 8u)        /* the head width of a tree, from its kf */
 #define SP_CAP      SP_LEAF_CAP(8)                         /* a leaf of 8-byte keys */
 #define SP_CAP_REC  SP_LEAF_CAP(SP_REC_W)                  /* a leaf of a tree with key_of */
-#define SP_CAP_MAX  (SP_CAP > SP_CAP_REC ? SP_CAP : SP_CAP_REC)
 #define SP_ICAP     ((SP_NODE_SIZE - SP_HDR) / (sizeof(sp_key_t) + sizeof(slot_t)))
-#define SP_MINCAP   (SP_CAP < SP_CAP_REC ? (SP_CAP < SP_ICAP ? SP_CAP : SP_ICAP) : (SP_CAP_REC < SP_ICAP ? SP_CAP_REC : SP_ICAP))
+#define SP_MIN_(a, b) ((a) < (b) ? (a) : (b))
+#define SP_MAX_(a, b) ((a) > (b) ? (a) : (b))
+#define SP_CAP_MAX  SP_MAX_(SP_CAP, SP_CAP_REC)                    /* the most entries a leaf can hold */
+#define SP_MINCAP   SP_MIN_(SP_MIN_(SP_CAP, SP_CAP_REC), SP_ICAP)  /* the fewest any node can */
 #define SP_KIDS_OFF  (SP_ICAP * sizeof(sp_key_t))                           /* internal, from body */
 
 /*

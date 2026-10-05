@@ -4,6 +4,24 @@
 #include "tree/tree.h"
 #include "tree/walk.h"
 
+/*
+ * Look key up in leaf, read under v: 1 found (*x: its value), 0 absent, or LEAF_RETRY. Compiled for each
+ * kind of tree (kf NULL: 8-byte keys), so the leaf layout is a constant.
+ */
+static inline __attribute__((always_inline)) int leaf_get(const sp_kfn_t *kf, node_t *leaf, uint64_t v, sp_key_t key, uint64_t *x)
+{
+    uint32_t num = node_clamp_num(SP_RD(leaf->num), kf);
+    uint32_t pos = node_leaf_find_opt(leaf, v, num, key, kf);
+    if (pos == SP_RESTART) return LEAF_RETRY;
+    int found = pos < num;
+    if (found) {
+        SP_TOUCH(&node_vals(leaf, kf)[pos], sizeof(slot_t));
+        *x = SP_RD_ACQ(node_vals(leaf, kf)[pos].val);
+    }
+    if (!vl_valid(&leaf->ctrl, v)) return LEAF_RETRY;
+    return found;
+}
+
 /* any landing: walks, descents, retries; kept out of line so that sp_get's own frame stays small */
 static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, uint64_t *val)
 {
@@ -11,60 +29,41 @@ static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, uint64_t *v
     node_t  *nd[SP_MAX_HEIGHT];
     uint64_t nv[SP_MAX_HEIGHT];
     hint_obs_t o;
-    uint64_t hv = 0;
-    node_t  *leaf = land(t, key, &hv, &o);
-    int      hinted = leaf != NULL;
-    for (;;) {
-        uint64_t v;
-        if (leaf) {
-            v = hv;
-        } else {
-            unsigned h = descend(t, key, nd, nv);
-            o.above = h > 1 ? nd[1] : NULL;
-            leaf = nd[0];
-            v = nv[0];
-        }
-        uint32_t num = node_clamp_num(SP_RD(leaf->num), t->kf);
-        int      found;
-        uint32_t pos = leaf_find_opt(t, leaf, v, num, key, &found);
-        if (pos != SP_RESTART && found) SP_TOUCH(&node_vals(leaf, t->kf)[pos], sizeof(slot_t));
-        uint64_t x     = pos != SP_RESTART && found ? SP_RD_ACQ(node_vals(leaf, t->kf)[pos].val) : 0;
-        if (pos == SP_RESTART || !vl_valid(&leaf->ctrl, v)) {
-            if (hinted) { land_failed(&o); hinted = 0; }
-            leaf = NULL;
-            continue;
-        }
-        land_done(t, SP_OP_GET, key, &o, leaf);
-        if (found && val) *val = x;
-        return found;
+    uint64_t v = 0, x = 0;
+    node_t  *leaf = land(t, key, &v, &o);
+    int      r = leaf ? leaf_get(t->kf, leaf, v, key, &x) : LEAF_RETRY;
+    if (leaf && r < 0) land_failed(&o);
+    while (r < 0) {
+        descend(t, key, nd, nv);
+        leaf = nd[0];
+        r = leaf_get(t->kf, leaf, nv[0], key, &x);
     }
+    land_done(t, SP_OP_GET, key, &o, leaf);
+    if (r && val) *val = x;
+    return r;
 }
 
 /*
  * The common case: the model names the leaf that covers the key (land_leaf), then the lookup and the
  * observation of a direct hit, all without a store (stores are what limits how many lookups the CPU
  * overlaps). Anything else (no candidate, a node above the leaves, a step right, a lock, a torn read):
- * -1, and get_impl does it all again. Not under SP_FEAT_METER, whose counters belong to land_done.
+ * SLOW_PATH, and get_impl does it all again. Not under SP_FEAT_METER, whose counters belong to land_done.
  */
 static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, uint64_t *val)
 {
 #if SP_FEAT_METER
     (void)t; (void)kf; (void)key; (void)val;
-    return -1;
+    return SLOW_PATH;
 #else
     if (!sp_key_valid(key)) return 0;
-    uint64_t v;
+    uint64_t v, x = 0;
     node_t  *n = land_leaf(t, key, &v);
-    if (!n) return -1;
-    uint32_t num = node_clamp_num(SP_RD(n->num), kf);
-    int      found;
-    uint32_t pos = leaf_find_kf_opt(kf, n, v, num, key, &found);
-    if (pos == SP_RESTART) return -1;
-    uint64_t x   = found ? SP_RD_ACQ(node_vals(n, kf)[pos].val) : 0;
-    if (!vl_valid(&n->ctrl, v)) return -1;
+    if (!n) return SLOW_PATH;
+    int r = leaf_get(kf, n, v, key, &x);
+    if (r < 0) return SLOW_PATH;
     land_leaf_done(t, key, n);
-    if (found && val) *val = x;
-    return found;
+    if (r && val) *val = x;
+    return r;
 #endif
 }
 
@@ -72,7 +71,7 @@ int sp_get_key(sp_t *t, sp_key_t key, uint64_t *val)
 {
     ebr_enter();
     int r = !t->kf ? get_fast(t, NULL, key, val) : get_fast(t, t->kf, key, val);   /* 8-byte keys: a copy without key_of */
-    if (r < 0) r = get_impl(t, key, val);
+    if (r == SLOW_PATH) r = get_impl(t, key, val);
     ebr_exit();
     return r;
 }

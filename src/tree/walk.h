@@ -94,13 +94,7 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout
 
 static inline node_t *land(sp_t *t, sp_key_t key, uint64_t *vout, hint_obs_t *o)
 {
-    o->cand    = NULL;
-    o->leaf    = NULL;
-    o->above   = NULL;
-    o->hops    = 0;
-    o->level   = 0;
-    o->outcome = SP_OBS_NONE;
-    o->loads   = 0;
+    *o = (hint_obs_t){.leaf = NULL, .outcome = SP_OBS_NONE};
 #if SP_FEAT_METER
     hint_loads_tl = 0;
 #endif
@@ -113,9 +107,7 @@ static inline node_t *land(sp_t *t, sp_key_t key, uint64_t *vout, hint_obs_t *o)
 
 static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout, hint_obs_t *o)
 {
-    o->above = NULL;
     if (!n) return NULL;
-    o->cand    = n;
     o->outcome = SP_OBS_REJECTED;
     uint64_t v = vl_load(&n->ctrl);
     unsigned l = SP_RD(n->level);                      /* the level the walk is on; checked below like everything else */
@@ -142,7 +134,6 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout
             if (!child || !vl_valid(&n->ctrl, v)) return NULL;
             uint64_t child_v = vl_load(&child->ctrl);
             if (!vl_valid(&n->ctrl, v)) return NULL;  /* child was n's child for key when its version was taken */
-            if (l == 1) o->above = n;
             n = child;
             v = child_v;
             l--;
@@ -162,20 +153,14 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout
     }
 }
 
-/* position of key among the num entries of a leaf read optimistically under v (*found: whether it is there), or SP_RESTART */
-static inline uint32_t leaf_find_kf_opt(const sp_kfn_t *kf, node_t *leaf, uint64_t v, uint32_t num, sp_key_t key, int *found)
-{
-    uint32_t pos = node_leaf_find_opt(leaf, v, num, key, kf);
-    *found = pos < num;
-    return pos;
-}
+/*
+ * An operation on a leaf it holds an optimistic version of (leaf_get, leaf_put, leaf_del) returns its
+ * result (0 or 1), or LEAF_RETRY: the leaf changed, or was locked, and the operation starts again from a
+ * fresh landing or descent. The fast paths (get_fast, put_fast) return SLOW_PATH for anything but the
+ * common case, and the whole operation is done again the general way.
+ */
+enum { LEAF_RETRY = -1, SLOW_PATH = -3 };
 
-static inline uint32_t leaf_find_opt(sp_t *t, node_t *leaf, uint64_t v, uint32_t num, sp_key_t key, int *found)
-{
-    return leaf_find_kf_opt(t->kf, leaf, v, num, key, found);
-}
-
-/* the landing was not used after all (the leaf changed under us) */
 /*
  * The common case of land, for the fast paths: the model's candidate is itself an unlocked leaf of t
  * covering key, exactly what land_from accepts with no step (a locked candidate is waited for once:
@@ -202,10 +187,11 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, uint64_t *vout)
 /* the operation finished on leaf n, landed by land_leaf: the observation land_from and land_done would make */
 static inline void land_leaf_done(sp_t *t, sp_key_t key, node_t *n)
 {
-    hint_obs_t o = {.cand = n, .leaf = n, .above = NULL, .hops = 0, .level = 0, .outcome = SP_OBS_HIT};
+    hint_obs_t o = {.leaf = n, .outcome = SP_OBS_HIT};
     hint_feedback(&t->hint, t, key, &o);
 }
 
+/* the landing was not used after all (the leaf changed under us) */
 static inline void land_failed(hint_obs_t *o) { o->outcome = SP_OBS_REJECTED; }
 
 /* the operation finished on `leaf`, a validated leaf covering key (NULL: it finished some other way, e.g. by a split) */

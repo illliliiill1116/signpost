@@ -8,12 +8,6 @@
 #include <string.h>
 #include "tree/tree.h"
 
-#define FAIL(...)                                    \
-    do {                                             \
-        snprintf(err, errlen, __VA_ARGS__);          \
-        return -1;                                   \
-    } while (0)
-
 #define K(x) ((unsigned long long)sp_key_proj(x))   /* a key, for a message (its head) */
 
 static int cmp_ptr(const void *a, const void *b)
@@ -43,7 +37,6 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
     uintptr_t *owned = NULL;
     size_t     nowned = 0, capowned = 0;
     int        rc = 0;
-#undef FAIL
 #define FAIL(...)                                    \
     do {                                             \
         snprintf(err, errlen, __VA_ARGS__);          \
@@ -116,4 +109,5 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
 out:
     free(owned);
     return rc;
+#undef FAIL
 }

@@ -1,7 +1,7 @@
 /*
- * hint_nop.h -- the empty model: never proposes a candidate, so every operation
- * descends from the root. A complete implementation of the interface, the
- * default, and the reference every other model must agree with.
+ * nop.h -- the empty model: never proposes a candidate, so every operation
+ * descends from the root. The smallest complete implementation of the interface,
+ * and the reference every other model must agree with.
  */
 #ifndef SP_HINT_NOP_H
 #define SP_HINT_NOP_H

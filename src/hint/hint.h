@@ -21,7 +21,7 @@
  *   right; a node of level L costs L more steps down, but covers about fanout^L
  *   leaves and goes stale far more slowly (it changes only when it splits).
  *
- * A model lives in src/hint_<name>.h, selected by SP_HINT, and provides
+ * A model lives in src/hint/models/ (<name>.h, or a directory of its own), selected by SP_HINT, and provides
  *
  *   hint_<name>_t                      its state, embedded in struct sp (t->hint)
  *   hint_<name>_init(h, t)             t is not yet published

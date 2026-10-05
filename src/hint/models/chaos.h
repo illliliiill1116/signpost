@@ -1,5 +1,5 @@
 /*
- * hint_chaos.h -- a hostile model for testing. Proposes whatever it can think
+ * chaos.h -- a hostile model for testing. Proposes whatever it can think
  * of: nothing, a random node from the arena (leaf of any tree, internal node,
  * dead or recycled node), the leaf it last saw for this key, that leaf's right
  * neighbour, an internal node of this tree it once saw for some key hashing

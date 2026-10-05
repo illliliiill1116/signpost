@@ -3,7 +3,7 @@
  *
  * Access discipline. Two families of functions, kept apart on purpose:
  *
- *   EXACT       node_leaf_lower_bound, node_route, node_insert_at, ...
+ *   EXACT       node_leaf_lower_bound, node_leaf_holds, node_route, node_insert_at, ...
  *               Plain loads; may only be called on a node the caller owns (a
  *               private node, or one whose lock it holds, or a quiescent tree).
  *               Stores go through SP_WR, because lock-free readers may be
@@ -54,35 +54,48 @@ static inline uint32_t node_heads_lb(node_t *n, unsigned w, uint32_t num, uint64
 
 
 /*
- * Leaf: first position whose key is >= key, in [0, num]; `key` is present iff the result is < num and
- * that entry's key equals it. Also the insertion point. Heads first; among equal heads, whole keys.
+ * A leaf of keys in records, entries [lo, num), entry lo's head equal to the key's (kh): the first position
+ * whose whole key is >= key. The entries with that head come first, then binary search on their records
+ * (all of them may share the head). Reads records: an optimistic caller validates its version first. The
+ * acquire loads of the values are what an optimistic reader needs, and no harm to an exact one.
  */
-static inline uint32_t node_leaf_lower_bound(node_t *n, sp_key_t key, const sp_kfn_t *kf)
+static inline uint32_t node_leaf_lb_ties(node_t *n, uint32_t lo, uint32_t num, uint64_t kh, sp_key_t key, const sp_kfn_t *kf)
 {
-    const unsigned w = SP_LW(kf);
-    uint64_t kh = node_hkey(key, kf ? n->pfx : 0, w);
-    uint32_t lo = node_heads_lb(n, w, n->num, kh), hi;
-    if (!kf || lo == n->num || node_hd(n, w, lo) != kh) return lo;   /* 8-byte keys: an equal head is the key */
-    hi = n->num;
+    const unsigned w  = SP_REC_W;
+    const slot_t  *sl = node_vals(n, kf);
+    uint32_t       hi = num;
     for (uint32_t a = lo + 1; a < hi; ) {                   /* [lo, hi): the entries with key's head */
         uint32_t mid = a + (hi - a) / 2;
         if (node_hd(n, w, mid) == kh) a = mid + 1;
         else                          hi = mid;
     }
-    while (lo < hi) {                                       /* equal heads: whole keys, binary on the records */
+    while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        if (sp_key_lt(node_record_key_(kf, node_vals(n, kf)[mid].val), key)) lo = mid + 1;
-        else                                                                     hi = mid;
+        if (sp_key_lt(node_record_key_(kf, SP_RD_ACQ(sl[mid].val)), key)) lo = mid + 1;
+        else                                                             hi = mid;
     }
     return lo;
 }
 
-/* leaf: the position of `key`, or num */
-static inline uint32_t node_leaf_find(node_t *n, sp_key_t key, const sp_kfn_t *kf)
+/*
+ * Leaf: first position whose key is >= key, in [0, num]; `key` is present iff the result is < num and
+ * that entry holds it (node_leaf_holds). Also the insertion point. Heads first; among equal heads, whole keys.
+ */
+static inline uint32_t node_leaf_lower_bound(node_t *n, sp_key_t key, const sp_kfn_t *kf)
 {
-    uint32_t p = node_leaf_lower_bound(n, key, kf);
-    uint64_t kh = node_hkey(key, kf ? n->pfx : 0, SP_LW(kf));
-    return p < n->num && node_hd(n, SP_LW(kf), p) == kh && sp_key_eq(node_leaf_key(kf, key.h, node_vals(n, kf)[p].val), key) ? p : n->num;
+    const unsigned w = SP_LW(kf);
+    uint64_t kh = node_hkey(key, kf ? n->pfx : 0, w);
+    uint32_t lo = node_heads_lb(n, w, n->num, kh);
+    if (!kf || lo == n->num || node_hd(n, w, lo) != kh) return lo;   /* 8-byte keys: an equal head is the key */
+    return node_leaf_lb_ties(n, lo, n->num, kh, key, kf);
+}
+
+/* leaf: whether entry pos (< num) holds key */
+static inline int node_leaf_holds(node_t *n, uint32_t pos, sp_key_t key, const sp_kfn_t *kf)
+{
+    const unsigned w = SP_LW(kf);
+    return node_hd(n, w, pos) == node_hkey(key, kf ? n->pfx : 0, w) &&
+           sp_key_eq(node_leaf_key(kf, key.h, node_vals(n, kf)[pos].val), key);
 }
 
 /* internal: index of the last separator <= key (keys[0] is the node's own lo, so a covered key has one) */
@@ -148,21 +161,8 @@ static inline int node_leaf_tie_opt(node_t *n, uint64_t v, uint32_t p, sp_key_t 
 /* equal heads in a leaf of keys in records: whole keys, after validating (out of line) */
 static __attribute__((noinline)) uint32_t node_leaf_lb_rec_(node_t *n, uint64_t v, uint32_t num, sp_key_t key, uint64_t kh, const sp_kfn_t *kf, uint32_t lo)
 {
-    const unsigned  w  = SP_REC_W;
-    const slot_t   *sl = node_vals(n, kf);
-    uint32_t        hi = num;
     if (!vl_valid(&n->ctrl, v)) return SP_RESTART;
-    for (uint32_t a = lo + 1; a < hi; ) {                   /* [lo, hi): the entries with key's head */
-        uint32_t mid = a + (hi - a) / 2;
-        if (node_hd(n, w, mid) == kh) a = mid + 1;
-        else                          hi = mid;
-    }
-    while (lo < hi) {                                       /* binary, on the records: all heads may be equal */
-        uint32_t mid = lo + (hi - lo) / 2;
-        if (sp_key_lt(node_record_key_(kf, SP_RD_ACQ(sl[mid].val)), key)) lo = mid + 1;
-        else                                                             hi = mid;
-    }
-    return lo;
+    return node_leaf_lb_ties(n, lo, num, kh, key, kf);
 }
 
 /* leaf: first position whose key is >= key (see node_leaf_lower_bound), or SP_RESTART */

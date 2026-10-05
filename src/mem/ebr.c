@@ -154,31 +154,29 @@ void ebr_retire(void *p, void (*fn)(void *))
     scan_tick(l);
 }
 
+/* a bucket of an exiting thread (nodes or garbage), for whoever reclaims next */
+static void orphan(node_t *nodes, garb_t *garbage, uint64_t ep)
+{
+    orphan_t *o = calloc(1, sizeof *o);
+    if (!o) mem_die("out of memory");
+    o->nodes   = nodes;
+    o->garbage = garbage;
+    o->ep      = ep;
+    pthread_mutex_lock(&orphan_mu);
+    o->next = orphans;
+    orphans = o;
+    pthread_mutex_unlock(&orphan_mu);
+    __atomic_fetch_add(&orphan_count, 1, __ATOMIC_RELAXED);
+}
+
 /* thread exit: hand the buckets to whoever reclaims next, release the slot */
 void ebr_thread_exit(tl_t *l)
 {
     for (int b = 0; b < 3; b++) {
-        if (!l->limbo[b].head && !l->garbage[b].head) continue;
-        for (int kind = 0; kind < 2; kind++) {
-            orphan_t *o = calloc(1, sizeof *o);
-            if (!o) mem_die("out of memory");
-            if (kind == 0) {
-                if (!l->limbo[b].head) { free(o); continue; }
-                o->nodes = l->limbo[b].head;
-                o->ep    = l->limbo[b].ep;
-                l->limbo[b].head = NULL;
-            } else {
-                if (!l->garbage[b].head) { free(o); continue; }
-                o->garbage = l->garbage[b].head;
-                o->ep      = l->garbage[b].ep;
-                l->garbage[b].head = NULL;
-            }
-            pthread_mutex_lock(&orphan_mu);
-            o->next = orphans;
-            orphans = o;
-            pthread_mutex_unlock(&orphan_mu);
-            __atomic_fetch_add(&orphan_count, 1, __ATOMIC_RELAXED);
-        }
+        if (l->limbo[b].head) orphan(l->limbo[b].head, NULL, l->limbo[b].ep);
+        if (l->garbage[b].head) orphan(NULL, l->garbage[b].head, l->garbage[b].ep);
+        l->limbo[b].head = NULL;
+        l->garbage[b].head = NULL;
     }
     if (ebr_my_slot) {
         __atomic_store_n(&ebr_my_slot->state, 0, __ATOMIC_SEQ_CST);

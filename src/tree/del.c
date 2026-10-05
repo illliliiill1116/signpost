@@ -65,6 +65,30 @@ static int leaf_unlink(sp_t *t, node_t **nd, uint64_t *nv, uint64_t *old)
     return 1;
 }
 
+/* leaf_del: the key is the leaf's last, and the caller would rather unlink the leaf than leave it empty */
+enum { LEAF_LAST = -2 };
+
+/*
+ * Delete key from leaf, read under v: 1 deleted (*old: its value), 0 absent, LEAF_RETRY, or LEAF_LAST
+ * unless may_empty.
+ */
+static int leaf_del(sp_t *t, node_t *leaf, uint64_t v, sp_key_t key, uint64_t *old, int may_empty)
+{
+    uint32_t num = node_clamp_num(SP_RD(leaf->num), t->kf);
+    uint32_t pos = node_leaf_find_opt(leaf, v, num, key, t->kf);
+    if (pos == SP_RESTART || !vl_valid(&leaf->ctrl, v)) return LEAF_RETRY;
+    if (pos == num) return 0;
+    if (num == 1 && !may_empty) return LEAF_LAST;
+    if (!vl_upgrade(&leaf->ctrl, v)) {
+        vl_wait(&leaf->ctrl);
+        return LEAF_RETRY;
+    }
+    if (old) *old = node_vals(leaf, t->kf)[pos].val;
+    node_remove_at(leaf, pos, t->kf);                   /* pos is exact: the version is what we read */
+    vl_unlock(&leaf->ctrl);
+    return 1;
+}
+
 static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
 {
     if (!sp_key_valid(key)) return -1;
@@ -73,59 +97,29 @@ static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
 
     /* through the hint: an absent key, or a delete that leaves the leaf non-empty, needs only the leaf */
     hint_obs_t o;
-    uint64_t   hv = 0;
-    node_t    *hl = land(t, key, &hv, &o);
-    {
-        if (hl) {
-            uint32_t num   = node_clamp_num(SP_RD(hl->num), t->kf);
-            int      found;
-            uint32_t pos   = leaf_find_opt(t, hl, hv, num, key, &found);
-            if (pos != SP_RESTART && vl_valid(&hl->ctrl, hv)) {
-                if (!found) {
-                    land_done(t, SP_OP_DEL, key, &o, hl);
-                    return 0;
-                }
-                if (num > 1 && vl_upgrade(&hl->ctrl, hv)) {
-                    if (old) *old = node_vals(hl, t->kf)[pos].val;
-                    node_remove_at(hl, pos, t->kf);
-                    vl_unlock(&hl->ctrl);
-                    land_done(t, SP_OP_DEL, key, &o, hl);
-                    return 1;
-                }
-            }
-            land_failed(&o);                              /* fall back to the descent below */
+    uint64_t   v = 0;
+    node_t    *leaf = land(t, key, &v, &o);
+    if (leaf) {
+        int r = leaf_del(t, leaf, v, key, old, 0);    /* the last key: the descent below, which may unlink the leaf */
+        if (r >= 0) {
+            land_done(t, SP_OP_DEL, key, &o, leaf);
+            return r;
         }
+        land_failed(&o);
     }
 
     for (;;) {
         unsigned h = descend(t, key, nd, nv);
-        o.above = h > 1 ? nd[1] : NULL;
-        node_t  *leaf  = nd[0];
-        uint32_t num   = node_clamp_num(SP_RD(leaf->num), t->kf);
-        int      found;
-        uint32_t pos   = leaf_find_opt(t, leaf, nv[0], num, key, &found);
-        if (pos == SP_RESTART || !vl_valid(&leaf->ctrl, nv[0])) continue;
-        if (!found) {
-            land_done(t, SP_OP_DEL, key, &o, leaf);
-            return 0;
+        leaf = nd[0];
+        int r = leaf_del(t, leaf, nv[0], key, old, h == 1);
+        if (r == LEAF_LAST) {                           /* unlink the leaf, if it has a left sibling under its parent */
+            r = leaf_unlink(t, nd, nv, old);
+            if (r > 0)       leaf = NULL;               /* the model learns of unlinks through on_unlink */
+            else if (r == 0) r = leaf_del(t, leaf, nv[0], key, old, 1);   /* it has none: it stays, empty */
         }
-        if (num == 1 && h > 1) {
-            int r = leaf_unlink(t, nd, nv, old);
-            if (r > 0) {
-                land_done(t, SP_OP_DEL, key, &o, NULL);       /* the model learns of unlinks through on_unlink */
-                return 1;
-            }
-            if (r < 0) continue;
-        }
-        if (!vl_upgrade(&leaf->ctrl, nv[0])) {
-            vl_wait(&leaf->ctrl);
-            continue;
-        }
-        if (old) *old = node_vals(leaf, t->kf)[pos].val;
-        node_remove_at(leaf, pos, t->kf);   /* pos is exact: the version is what we read */
-        vl_unlock(&leaf->ctrl);
+        if (r < 0) continue;
         land_done(t, SP_OP_DEL, key, &o, leaf);
-        return 1;
+        return r;
     }
 }
 

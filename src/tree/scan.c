@@ -26,9 +26,8 @@ static inline __attribute__((always_inline)) size_t scan_impl(sp_t *t, const sp_
     while (n < max) {
         if (!leaf) {
             hint_obs_t o;
-            if (first && (leaf = land(t, cur, &v, &o)) != NULL) {
-                /* the start leaf from the hint; if it fails validation below, descend */
-            } else {
+            leaf = first ? land(t, cur, &v, &o) : NULL;   /* the start leaf from the hint; if it fails validation below, descend */
+            if (!leaf) {
                 descend(t, cur, nd, nv);
                 leaf = nd[0];
                 v = nv[0];
