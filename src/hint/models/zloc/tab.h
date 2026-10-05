@@ -40,6 +40,9 @@ typedef struct {
 
 static inline const zloc_lens_t *zloc_lens(const zloc_tab_t *top) { return (const zloc_lens_t *)&top->e[top->nb]; }
 
+/* the projected key where bucket b of tab starts */
+static inline uint64_t zloc_bucket_start(const zloc_tab_t *tab, uint64_t b) { return tab->base + (b << tab->shift); }
+
 /* the projection of key under lens L; *side: -1 below the prefix, 1 above, 0 sharing it */
 static inline uint64_t zloc_proj_side(const zloc_lens_t *L, sp_key_t key, int *side)
 {
@@ -78,7 +81,7 @@ static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab
         HINT_TOUCH(&tab->e[b]);
         uint64_t e = SP_RD_ACQ(tab->e[b]);                  /* acquire: a sub-table's contents were published by the CAS */
         if (!hent_is_sub(e))
-            return node_from_index(hent_pick(tab->base + (b << tab->shift), tab->shift, e, kp));
+            return node_from_index(hent_pick(zloc_bucket_start(tab, b), tab->shift, e, kp));
         const zloc_tab_t *sub = hent_sub_ptr(e);
         HINT_COUNT_LOAD();
         HINT_TOUCH(sub);

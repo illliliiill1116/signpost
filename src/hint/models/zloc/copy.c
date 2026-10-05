@@ -25,19 +25,20 @@ static int holds_keys(struct sp *t, const zloc_tab_t *top, uint64_t e, uint64_t 
     return 0;
 }
 
+/* the new top table: header and lens as src, base moved up past the skipped buckets; entries left to fill */
 static int copy_dst(zloc_relay_t *r)
 {
+    zloc_copy_t *C = &r->copy;
     zloc_tab_t *src = r->src;
-    size_t bytes = tab_bytes(r->nb, 0);
-    zloc_tab_t *d = aligned_alloc(SP_CACHE_LINE, bytes);
+    zloc_tab_t *d = aligned_alloc(SP_CACHE_LINE, tab_bytes(C->nb, 0));
     if (!d) return 0;
     HINT_TOUCH_RANGE(d, sizeof *d);
     memcpy(d, src, sizeof *d);
-    d->base = src->base + (r->off << src->shift);
-    d->nb = r->nb;
+    d->base = zloc_bucket_start(src, C->skip);
+    d->nb = C->nb;
     memcpy((zloc_lens_t *)zloc_lens(d), zloc_lens(src), sizeof(zloc_lens_t));
     d->bad = 0;
-    r->dst = d;
+    C->dst = d;
     return 1;
 }
 
@@ -49,46 +50,64 @@ void zloc_copy_start(hint_zloc_t *h, zloc_tab_t *top, int seek)
     memset(r, 0, sizeof *r);
     r->kind = ZLOC_COPY;
     r->src = top;
-    r->seek = seek;
-    r->nb = 2 * top->nb;
+    r->copy.seeking = seek;
+    r->copy.nb = 2 * top->nb;
     if (!seek && !copy_dst(r)) { memset(r, 0, sizeof *r); return; }
     SP_WR(h->duty, 1);
 }
 
+/*
+ * Seeking: skip the buckets at the low end whose leaves hold no keys (a leaf read, a cache miss or two, costs
+ * 64 units), then size dst: what is left and a quarter to grow into (as a fit), or twice src if nothing was
+ * skipped. 1 when done, 0 if there is more, -1 out of memory.
+ */
+static int copy_seek(zloc_relay_t *r, struct sp *t, long *budget)
+{
+    zloc_copy_t *C = &r->copy;
+    zloc_tab_t *src = r->src;
+    uint64_t stop = src->nb - 1;                            /* keep at least the last bucket (the keys arrive above it) */
+    for (; C->skip < stop && *budget > 0; C->skip++, *budget -= 64) {
+        uint64_t s = zloc_bucket_start(src, C->skip);
+        if (holds_keys(t, src, SP_RD_ACQ(src->e[C->skip]), s, bucket_end(s, src->shift))) break;
+    }
+    if (*budget <= 0 && C->skip < stop) return 0;
+    if (C->skip) C->skip--;                                 /* the keys of that leaf may start in the bucket below */
+    C->seeking = 0;
+    C->nb = C->skip ? (src->nb - C->skip) + (src->nb - C->skip) / 4 + 1 : 2 * src->nb;
+    return copy_dst(r) ? 1 : -1;
+}
+
+/* a share of the copy relay: seek, collect the dropped buckets' sub-tables (1 unit each), copy entries (1 each), publish */
 void zloc_copy_step(hint_zloc_t *h, struct sp *t, long budget)
 {
     zloc_relay_t *r = &h->relay;
+    zloc_copy_t *C = &r->copy;
     zloc_tab_t *src = r->src;
-    if (r->seek) {                                          /* a leaf read (a cache miss or two) costs 64 units, an entry copied 1 */
-        uint64_t stop = src->nb - 1;                        /* keep at least the last bucket (the keys arrive above it) */
-        for (; r->off < stop && budget > 0; r->off++, budget -= 64)
-            if (holds_keys(t, src, SP_RD_ACQ(src->e[r->off]), src->base + (r->off << src->shift), bucket_end(src->base + (r->off << src->shift), src->shift))) break;
-        if (budget <= 0 && r->off < stop) return;
-        if (r->off) r->off--;                               /* the keys of that leaf may start in the bucket below */
-        r->seek = 0;
-        r->nb = r->off ? (src->nb - r->off) + (src->nb - r->off) / 4 + 1   /* what is left, a quarter to grow into (as a fit) */
-                       : 2 * src->nb;
-        if (!copy_dst(r)) { hint_zloc_relay_abandon(h); return; }
+    if (C->seeking) {
+        int rc = copy_seek(r, t, &budget);
+        if (rc < 0) { hint_zloc_relay_abandon(h); return; }
+        if (!rc) return;
     }
-    for (; r->drop < r->off && budget > 0; r->drop++, budget--) {                /* dropped buckets: their sub-tables go */
-        uint64_t e = SP_RD_ACQ(src->e[r->drop]);
-        if (hent_is_sub(e) && zloc_push(&r->trees, &r->ntrees, &r->cap_trees, hent_sub_ptr(e))) { hint_zloc_relay_abandon(h); return; }
+    for (; C->dropped < C->skip && budget > 0; C->dropped++, budget--) {
+        uint64_t e = SP_RD_ACQ(src->e[C->dropped]);
+        if (hent_is_sub(e) && zloc_push(&C->trees, &C->ntrees, &C->cap_trees, hent_sub_ptr(e))) { hint_zloc_relay_abandon(h); return; }
     }
-    zloc_tab_t *dst = r->dst;
-    uint64_t upto = dst->nb - r->filled < (uint64_t)(budget > 0 ? budget : 0) ? dst->nb : r->filled + (uint64_t)(budget > 0 ? budget : 0);
-    HINT_TOUCH_RANGE(&dst->e[r->filled], (upto - r->filled) * sizeof(uint64_t));
-    for (; r->filled < upto; r->filled++) {                 /* the same bucket: entries and sub-tables move as they are */
-        uint64_t i = r->off + r->filled;
-        dst->e[r->filled] = i < src->nb ? SP_RD_ACQ(src->e[i]) : 0;
+    zloc_tab_t *dst = C->dst;
+    uint64_t share = (uint64_t)(budget > 0 ? budget : 0);
+    uint64_t upto = dst->nb - C->filled < share ? dst->nb : C->filled + share;
+    HINT_TOUCH_RANGE(&dst->e[C->filled], (upto - C->filled) * sizeof(uint64_t));
+    for (; C->filled < upto; C->filled++) {                 /* the same bucket: entries and sub-tables move as they are */
+        uint64_t i = C->skip + C->filled;
+        dst->e[C->filled] = i < src->nb ? SP_RD_ACQ(src->e[i]) : 0;
     }
-    if (r->filled < dst->nb || r->drop < r->off) return;
+    if (C->filled < dst->nb || C->dropped < C->skip) return;
 
     zloc_tab_t *exp = src;
     if (!__atomic_compare_exchange_n(&h->cur, &exp, dst, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { hint_zloc_relay_abandon(h); return; }
     /* readers that still hold src go on through it; the sub-tables it shares with dst outlive it */
     zloc_retire_alone(src);
-    for (size_t i = 0; i < r->ntrees; i++) zloc_retire_tree(r->trees[i]);
+    for (size_t i = 0; i < C->ntrees; i++) zloc_retire_tree(C->trees[i]);
     __atomic_fetch_add(&h->relays, 1, __ATOMIC_RELAXED);
-    r->dst = NULL;                                          /* published */
+    C->dst = NULL;                                          /* published */
     hint_zloc_relay_abandon(h);
 }

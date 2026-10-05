@@ -55,7 +55,7 @@
 typedef struct {
     zloc_tab_t *cur;     /* the top table; NULL until the seed; release store / acquire load */
     uint32_t    duty;    /* something to do for sampled operations (seed, relay): read by every feedback */
-    uint32_t    refit;   /* a whole-tree fit is wanted (on_split): the seed, or the tree has doubled since the last */
+    uint32_t    want_whole; /* a whole-tree fit is wanted (on_split): the seed, or the tree has doubled since the last */
     uint32_t    frozen;  /* tests: no repairs and no relays, so on_split / on_unlink can be judged alone */
     char        pad[SP_CACHE_LINE - sizeof(void *) - 12];
     uint32_t    building;/* single flight; a line of its own: trying it must not take the line land() reads */

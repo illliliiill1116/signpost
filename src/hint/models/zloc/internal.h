@@ -12,9 +12,17 @@ static inline size_t tab_bytes(uint64_t nb, unsigned depth)   /* a top table (de
 }
 static inline uint32_t idx_of(node_t *n) { return n ? node_index(n) : 0; }
 
+/* where the bucket that starts at s (width 2^shift) ends: UINT64_MAX if past the top of the key space */
 static inline uint64_t bucket_end(uint64_t s, unsigned shift)
 {
     return shift >= 63 || s + ((uint64_t)1 << shift) < s ? UINT64_MAX : s + ((uint64_t)1 << shift);
+}
+
+/* bucket b of tab, as a fit's target (was: its entry if a sub-table, else 0) */
+static inline zloc_bucket_t bucket_of(const zloc_tab_t *tab, uint64_t b, uint64_t was)
+{
+    uint64_t s = zloc_bucket_start(tab, b);
+    return (zloc_bucket_t){.start = s, .end = bucket_end(s, tab->shift), .depth = tab->depth, .shift = tab->shift, .was = was};
 }
 
 /*
@@ -26,11 +34,11 @@ typedef struct {
     zloc_tab_t *tab;     /* the table whose leaf-pair entry serves the key */
     uint64_t    b, s;    /* its bucket and the bucket's start */
     zloc_tab_t *par;     /* the table whose entry points to `tab` (NULL: tab is the top table) */
-    uint64_t    pb, ps;  /* that entry's bucket and start */
+    uint64_t    pb;      /* that entry's bucket */
     int         above;   /* the key is above tab's fitted range (it got the last bucket) */
 } where_t;
 
-static inline int locate_at(zloc_tab_t *tab, uint64_t kp, where_t *w)
+static inline int locate(zloc_tab_t *tab, uint64_t kp, where_t *w)
 {
     if (kp < tab->base) return 0;
     uint64_t b = (kp - tab->base) >> tab->shift;
@@ -40,25 +48,17 @@ static inline int locate_at(zloc_tab_t *tab, uint64_t kp, where_t *w)
     for (;;) {
         uint64_t e = SP_RD_ACQ(tab->e[b]);
         if (!hent_is_sub(e)) {
-            w->tab = tab; w->b = b; w->s = tab->base + (b << tab->shift);
+            w->tab = tab; w->b = b; w->s = zloc_bucket_start(tab, b);
             return 1;
         }
         zloc_tab_t *sub = hent_sub_ptr(e);
         if (kp < sub->base) return 0;
-        w->par = tab; w->pb = b; w->ps = tab->base + (b << tab->shift);
+        w->par = tab; w->pb = b;
         tab = sub;
         b = (kp - tab->base) >> tab->shift;
         w->above = b >= tab->nb;
         if (w->above) b = tab->nb - 1;
     }
-}
-
-static inline int locate(zloc_tab_t *tab, uint64_t kp, zloc_tab_t **ot, uint64_t *ob, uint64_t *os)
-{
-    where_t w;
-    if (!locate_at(tab, kp, &w)) return 0;
-    *ot = w.tab; *ob = w.b; *os = w.s;
-    return 1;
 }
 
 /* tab.c */
@@ -67,17 +67,17 @@ void zloc_retire_alone(zloc_tab_t *tab);   /* the array alone: its sub-tables li
 void zloc_retire_tree(zloc_tab_t *tab);    /* with every sub-table below it */
 
 /* build.c */
-void        zb_drop(zloc_build_t *b, int keep_tables);
-int         zb_fence(zloc_build_t *b, node_t *leaf, uint64_t lp);
-zloc_tab_t *zb_table(zloc_build_t *b, uint64_t base, uint64_t last, size_t count, node_t *pre, unsigned depth, size_t lo, size_t hi);
-int         zb_step(zloc_build_t *b, long *budget);
+int         build_add(zloc_build_t *bd, node_t *leaf, uint64_t lp);
+zloc_tab_t *build_table(zloc_build_t *bd, uint64_t base, uint64_t last, size_t count, node_t *pre, unsigned depth, size_t lo, size_t hi);
+int         build_step(zloc_build_t *bd, long *budget);
+void        build_drop(zloc_build_t *bd, int keep_tables);
 
 /* fit.c */
-void zloc_relay_drop(zloc_relay_t *r);
-void zloc_fit_start(hint_zloc_t *h, int whole, uint64_t rs, uint64_t re, unsigned pd, unsigned psh, uint64_t was);
-int  zloc_fit_target(const hint_zloc_t *h, uint64_t s, unsigned depth);
+void zloc_fit_whole(hint_zloc_t *h);                                     /* start a fit of the whole tree as the relay */
+void zloc_fit_bucket(hint_zloc_t *h, struct sp *t, zloc_bucket_t bk, int big);   /* deepen / refit: at once, or as the relay */
+int  zloc_fit_running(const hint_zloc_t *h, const zloc_bucket_t *bk);   /* the relay is fitting that bucket */
 int  zloc_fit_step(hint_zloc_t *h, zloc_relay_t *r, struct sp *t, long budget);
-void zloc_fit_bucket(hint_zloc_t *h, struct sp *t, uint64_t s, unsigned depth, unsigned shift, uint64_t was, int big);
+void zloc_relay_drop(zloc_relay_t *r);
 
 /* copy.c */
 void zloc_copy_start(hint_zloc_t *h, zloc_tab_t *top, int seek);
