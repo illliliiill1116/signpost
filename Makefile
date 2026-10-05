@@ -39,7 +39,10 @@ $(B)/%.o: src/%.c | $(B)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# from scratch: `ar r` only adds and replaces, so the object of a source that is gone would stay in, and
+# the linker could take its old definitions over the current ones
 $(LIB): $(OBJ)
+	rm -f $@
 	ar rcs $@ $^
 
 $(B)/t_%: test/t_%.c $(if $(OBJ),$(LIB)) | $(B)
