@@ -51,34 +51,34 @@ static int starts_below(sp_t *t, uint32_t i, uint64_t kp, int strict, const char
 static void check_tab(sp_t *t, const zloc_tab_t *tab, uint64_t lo, uint64_t hi, unsigned depth, int top, int strict, census_t *c)
 {
     c->tables++;
-    c->bytes += tbytes(tab->nb, tab->depth);
+    c->bytes += tbytes(tab->nbuckets, tab->depth);
     if (depth > c->depth) c->depth = depth;
-    CHECK(tab->nb > 0, "table without buckets");
+    CHECK(tab->nbuckets > 0, "table without buckets");
     if (!top) {
-        CHECK(tab->base >= lo || tab->base + (tab->nb << tab->shift) > lo, "sub-table at %llx lies below its bucket [%llx, %llx)",
+        CHECK(tab->base >= lo || tab->base + (tab->nbuckets << tab->shift) > lo, "sub-table at %llx lies below its bucket [%llx, %llx)",
               (unsigned long long)tab->base, (unsigned long long)lo, (unsigned long long)hi);
         CHECK(tab->base < hi, "sub-table at %llx starts past its bucket [%llx, %llx)", (unsigned long long)tab->base,
               (unsigned long long)lo, (unsigned long long)hi);
-        CHECK(!hent_is_sub(tab->pre), "pre entry is a pointer");
-        c->named += starts_below(t, hent_e_leaf(tab->pre), tab->base > lo ? lo : tab->base, strict, "pre", tab->base);
+        CHECK(!hent_is_sub(tab->below), "below entry is a pointer");
+        c->named += starts_below(t, hent_leaf(tab->below), tab->base > lo ? lo : tab->base, strict, "below", tab->base);
     }
-    for (uint64_t b = 0; b < tab->nb; b++) {
-        uint64_t s = tab->base + (b << tab->shift), e = tab->e[b];
+    for (uint64_t b = 0; b < tab->nbuckets; b++) {
+        uint64_t s = tab->base + (b << tab->shift), e = tab->entry[b];
         uint64_t end = s + ((uint64_t)1 << tab->shift);
         c->entries++;
         if (hent_is_sub(e)) {
             c->subs++;
             /* keys of this bucket that reach it: [max(s, lo), min(end, hi)), or past its range up to hi for the last one */
-            uint64_t klo = s > lo ? s : lo, khi = b == tab->nb - 1 && !top ? hi : (end < hi ? end : hi);
+            uint64_t klo = s > lo ? s : lo, khi = b == tab->nbuckets - 1 && !top ? hi : (end < hi ? end : hi);
             check_tab(t, hent_sub_ptr(e), klo, khi, depth + 1, 0, strict, c);
             continue;
         }
         uint64_t first = s > lo ? s : lo;                   /* the smallest key the bucket can get */
         if (first >= hi) continue;                          /* a bucket of a cut table no key reaches */
-        c->named += starts_below(t, hent_e_leaf(e), first, strict, "leaf field", s);
-        if (hent_e_q(e)) {
-            uint64_t nf = s + (hent_e_q(e) << hent_qshift(tab->shift));
-            c->named += starts_below(t, hent_e_next(e), nf > first ? nf : first, strict, "next field", s);
+        c->named += starts_below(t, hent_leaf(e), first, strict, "leaf field", s);
+        if (hent_next_at(e)) {
+            uint64_t nf = s + (hent_next_at(e) << hent_unit_shift(tab->shift));
+            c->named += starts_below(t, hent_next(e), nf > first ? nf : first, strict, "next field", s);
         }
     }
 }
@@ -87,11 +87,11 @@ static census_t check_model(sp_t *t, int strict, int dense, const char *phase)
 {
     hint_zloc_t *h = &t->hint;
     census_t c = {0};
-    const zloc_tab_t *top = h->cur;
+    const zloc_tab_t *top = h->top;
     CHECK(top, "%s: no table", phase);
     if (!top) return c;
     g_top = top;
-    check_tab(t, top, top->base, top->base + (top->nb << top->shift), 0, 1, strict, &c);
+    check_tab(t, top, top->base, top->base + (top->nbuckets << top->shift), 0, 1, strict, &c);
     if (dense) CHECK(c.named > c.entries / 4, "%s: the tables name almost nothing (%zu of %zu entries)", phase, c.named, c.entries);
     hint_stats_t st;
     hint_zloc_stats(h, &st);
@@ -143,7 +143,7 @@ static void test_lens(uint64_t *s)
         uint64_t v;
         missed += !(sp_get(t, r->b, r->len, &v) == 1 && v == (uint64_t)(uintptr_t)r);
     }
-    CHECK(h->cur && h->cur->off == P - SP_ZLOC_LENS_ROOM, "lens: offset %u for keys sharing %d bytes", h->cur ? h->cur->off : 0, P);
+    CHECK(h->top && h->top->lens_off == P - SP_ZLOC_LENS_ROOM, "lens: offset %u for keys sharing %d bytes", h->top ? h->top->lens_off : 0, P);
     check_model(t, 1, 1, "lens");
 
     for (size_t i = 0; i < 2 * M; i++, n++) {               /* keys below and above the prefix */
@@ -162,7 +162,7 @@ static void test_lens(uint64_t *s)
         missed += !(sp_get(t, r->b, r->len, &v) == 1 && v == (uint64_t)(uintptr_t)r);
     }
     CHECK(missed == 0, "lens: %zu lookups missed", missed);
-    CHECK(h->cur && h->cur->off == 0, "lens: offset still %u with keys outside the prefix", h->cur ? h->cur->off : 0);
+    CHECK(h->top && h->top->lens_off == 0, "lens: offset still %u with keys outside the prefix", h->top ? h->top->lens_off : 0);
     check_model(t, 1, 1, "lens outside");
     char err[200];
     CHECK(sp_check(t, NULL, err, sizeof err) == 0, "%s", err);
@@ -235,10 +235,10 @@ int main(void)
     census_t c = check_model(t, 0, 0, "window");
     {
         hint_node_t n0;
-        node_t *first = sp_node_cover(t, KK(h->cur->base), 0);
+        node_t *first = sp_node_cover(t, KK(h->top->base), 0);
         int ok = first && sp_node_read(t, first, &n0);
         printf("  window: top base=%llx shift=%u nb=%llu | first leaf ok=%d lo=%llx hi=%llx | keys %llx..%llx\n",
-               (unsigned long long)h->cur->base, h->cur->shift, (unsigned long long)h->cur->nb, ok,
+               (unsigned long long)h->top->base, h->top->shift, (unsigned long long)h->top->nbuckets, ok,
                ok ? (unsigned long long)sp_key_proj(n0.lo) : 0ull, ok ? (unsigned long long)sp_key_proj(n0.hi) : 0ull,
                (unsigned long long)ring[0], (unsigned long long)hi);
     }
