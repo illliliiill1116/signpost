@@ -119,6 +119,41 @@
 #define SP_ZLOC_SET_CAP 64       /* zloc: entries one split / unlink may rewrite while holding locks */
 #endif
 
+/*
+ * zloc's mechanisms, each of which can be turned off to measure what it earns (make ablation,
+ * eval/ablation.py; the last results are in eval/out/ablation.tsv). For measurement only: every one of them pays in some
+ * workload, so use the default, all on. SP_ZLOC_OFF is the set of mechanisms turned off, e.g.
+ * -DSP_ZLOC_OFF=SP_ZLOC_MECH_REPAIR; code asks ZLOC_ON(REPAIR).
+ *
+ *   REPAIR     a bad landing rewrites the entry that served it
+ *   DEEPEN     a crowded leaf-pair bucket becomes a table of its own
+ *   REFIT      a sub-table that keys have outgrown is fitted again
+ *   COPY       keys above the top table grow it by a copy relay (off: a whole-tree fit)
+ *   EVENTS     splits and unlinks rewrite the entries they move (under the tree's locks)
+ *   LENS       projections skip the keys' common prefix
+ *   NEXT       an entry names a second leaf, the one that starts inside its bucket
+ *   CROWDED    deepen first checks cheaply that the bucket is crowded
+ *   RELAY      big fits and copies are spread over many operations (off: done in one go)
+ *   SUBTABLES  the hierarchy (off: one flat top table)
+ *   REGROW     the whole tree is fitted again each time it doubles
+ */
+#define SP_ZLOC_MECH_REPAIR    0x001
+#define SP_ZLOC_MECH_DEEPEN    0x002
+#define SP_ZLOC_MECH_REFIT     0x004
+#define SP_ZLOC_MECH_COPY      0x008
+#define SP_ZLOC_MECH_EVENTS    0x010
+#define SP_ZLOC_MECH_LENS      0x020
+#define SP_ZLOC_MECH_NEXT      0x040
+#define SP_ZLOC_MECH_CROWDED   0x080
+#define SP_ZLOC_MECH_RELAY     0x100
+#define SP_ZLOC_MECH_SUBTABLES 0x200
+#define SP_ZLOC_MECH_REGROW    0x400
+#define SP_ZLOC_MECH_ALL       0x7FF
+#ifndef SP_ZLOC_OFF
+#define SP_ZLOC_OFF 0
+#endif
+#define ZLOC_ON(mech) (!(SP_ZLOC_OFF & SP_ZLOC_MECH_##mech))
+
 #ifndef SP_HINT_MAX_HOPS
 #define SP_HINT_MAX_HOPS 3
 #endif
@@ -154,6 +189,7 @@ _Static_assert(SP_MAX_THREADS >= 1 && SP_MAX_THREADS <= 4096, "SP_MAX_THREADS ou
 _Static_assert(SP_HINT >= SP_HINT_NOP && SP_HINT <= SP_HINT_ZLOC, "SP_HINT out of range");
 _Static_assert(SP_ZLOC_T >= 2 && SP_ZLOC_T <= 64 && SP_ZLOC_BPL >= 1 && SP_ZLOC_BPL <= 16 &&
                SP_ZLOC_MAXDEPTH >= 1 && SP_ZLOC_MAXDEPTH <= 16, "SP_ZLOC_* out of range");
+_Static_assert((SP_ZLOC_OFF & ~SP_ZLOC_MECH_ALL) == 0, "SP_ZLOC_OFF: unknown mechanism");
 _Static_assert(SP_HINT_MAX_HOPS >= 0 && SP_HINT_MAX_HOPS <= 32, "SP_HINT_MAX_HOPS out of range");
 _Static_assert(SP_EBR_SCAN >= 1, "SP_EBR_SCAN must be >= 1");
 

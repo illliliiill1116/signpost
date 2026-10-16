@@ -60,9 +60,9 @@ static void duty(hint_zloc_t *h, struct sp *t)
     zloc_tab_t *top = __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE);
     zloc_relay_t *r = &h->relay;
     if (r->kind == ZLOC_COPY) {
-        zloc_copy_step(h, t, SP_ZLOC_RELAY_STEP);
+        zloc_copy_step(h, t, ZLOC_ON(RELAY) ? SP_ZLOC_RELAY_STEP : __LONG_MAX__ / 2);
     } else if (r->kind == ZLOC_FIT) {
-        zloc_fit_step(h, r, t, SP_ZLOC_RELAY_STEP);
+        zloc_fit_step(h, r, t, ZLOC_ON(RELAY) ? SP_ZLOC_RELAY_STEP : __LONG_MAX__ / 2);
     } else if (SP_RD(h->want_whole)) {
         SP_WR(h->want_whole, 0);
         if (!top) hint_zloc_build(h, t);                    /* the seed: small, in one go */
@@ -130,7 +130,7 @@ static void above_top(hint_zloc_t *h, zloc_tab_t *top, uint64_t r)
 {
     if (!count_bad(top, r, 16) || !building_trylock(h)) return;
     if (h->relay.kind == ZLOC_IDLE && __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE) == top) {
-        if (top->nb > 4 * SP_ZLOC_BPL * SP_RD(h->leaves) + 64) zloc_fit_whole(h);
+        if (!ZLOC_ON(COPY) || top->nb > 4 * SP_ZLOC_BPL * SP_RD(h->leaves) + 64) zloc_fit_whole(h);
         else zloc_copy_start(h, top, 1);
     }
     building_unlock(h);
@@ -143,7 +143,7 @@ static void deepen(hint_zloc_t *h, struct sp *t, zloc_tab_t *top, const where_t 
     zloc_bucket_t bk = bucket_of(w->tab, w->b, 0);
     if (h->relay.kind != ZLOC_COPY && !zloc_fit_running(h, &bk)) {   /* a copy moves sub-tables: wait */
         uint64_t old = SP_RD_ACQ(w->tab->e[w->b]);
-        if (!hent_is_sub(old) && crowded(t, top, bk.start, bk.end, node_from_index(hent_e_leaf(old))))
+        if (!hent_is_sub(old) && (!ZLOC_ON(CROWDED) || crowded(t, top, bk.start, bk.end, node_from_index(hent_e_leaf(old)))))
             zloc_fit_bucket(h, t, bk, 0);
     }
     building_unlock(h);
@@ -185,9 +185,9 @@ void hint_zloc_feedback_slow(hint_zloc_t *h, struct sp *t, sp_key_t key, const h
 
     where_t w;
     if (!locate(top, kp, &w)) return;
-    if (o->leaf && !w.above) repair(h, t, top, &w, o->leaf);
+    if (o->leaf && !w.above && ZLOC_ON(REPAIR)) repair(h, t, top, &w, o->leaf);
     int bad = o->outcome == SP_OBS_FALLBACK || (o->outcome == SP_OBS_WALKED && o->hops >= 2);
     if (!bad) return;
-    if (w.above) refit(h, t, &w, r);
-    else deepen(h, t, top, &w);
+    if (w.above) { if (ZLOC_ON(REFIT)) refit(h, t, &w, r); }
+    else if (ZLOC_ON(DEEPEN)) deepen(h, t, top, &w);
 }

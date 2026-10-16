@@ -100,7 +100,7 @@ int build_step(zloc_build_t *bd, long *budget)
         HINT_TOUCH(&tab->e[bk]);
         *budget -= 3;                                       /* a bucket: about 10 ns (two short searches, one entry) */
 
-        if (inner >= SP_ZLOC_T && tab->depth < SP_ZLOC_MAXDEPTH && bd->fproj[past - 1] > bd->fproj[first]) {
+        if (inner >= SP_ZLOC_T && tab->depth < SP_ZLOC_MAXDEPTH && ZLOC_ON(SUBTABLES) && bd->fproj[past - 1] > bd->fproj[first]) {
             /* crowded: a table of its own, fitted to those fences; filled next (it is on top of the stack) */
             zloc_tab_t *sub = build_table(bd, bd->fproj[first], bd->fproj[past - 1], inner, bd->fences[first - 1].leaf,
                                           tab->depth + 1, first, past);

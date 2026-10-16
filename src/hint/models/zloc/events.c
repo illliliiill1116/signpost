@@ -42,7 +42,7 @@ void hint_zloc_on_split(hint_zloc_t *h, const hint_split_t *ev)
     node_t *left = ev->left, *right = ev->right;
     uint64_t leaves = __atomic_add_fetch(&h->leaves, 1, __ATOMIC_RELAXED);
     zloc_tab_t *top = __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE);
-    if (top) {
+    if (top && ZLOC_ON(EVENTS)) {
         uint64_t rl = zloc_proj(top, ev->right_lo), rh = zloc_proj(top, ev->right_hi);
         unsigned budget = SP_ZLOC_SET_CAP;
         fill(top, idx_of(right), rl, rh, idx_of(ev->succ), ev->succ ? rh : 0, &budget);
@@ -63,7 +63,7 @@ void hint_zloc_on_split(hint_zloc_t *h, const hint_split_t *ev)
     }
 
     /* the seed when there is nothing yet; once the tree has doubled since the top table was fitted, a fit relay */
-    if (!SP_RD(h->want_whole) && (top ? leaves > 2 * __atomic_load_n(&h->built_leaves, __ATOMIC_RELAXED) + 16 : leaves >= SP_ZLOC_MIN_LEAVES)) {
+    if (!SP_RD(h->want_whole) && (top ? ZLOC_ON(REGROW) && leaves > 2 * __atomic_load_n(&h->built_leaves, __ATOMIC_RELAXED) + 16 : leaves >= SP_ZLOC_MIN_LEAVES)) {
         SP_WR(h->want_whole, 1);
         SP_WR(h->duty, 1);
     }
@@ -73,7 +73,7 @@ void hint_zloc_on_unlink(hint_zloc_t *h, const hint_unlink_t *ev)
 {
     __atomic_sub_fetch(&h->leaves, 1, __ATOMIC_RELAXED);
     zloc_tab_t *top = __atomic_load_n(&h->cur, __ATOMIC_ACQUIRE);
-    if (!top) return;
+    if (!top || !ZLOC_ON(EVENTS)) return;
     uint64_t dl = zloc_proj(top, ev->dead_lo), dh = zloc_proj(top, ev->dead_hi);
     node_t *succ = ev->succ;
     uint64_t succ_lo = succ ? dh : 0;

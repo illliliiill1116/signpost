@@ -42,6 +42,7 @@ static int lens_eq(const zloc_lens_t *a, const zloc_lens_t *b)
 static void lens_probe(struct sp *t, zloc_lens_t *L)
 {
     memset(L, 0, sizeof *L);
+    if (!ZLOC_ON(LENS)) return;                              /* (ablation: no lens) */
     hint_node_t a, z;
     node_t *n = sp_node_cover(t, SP_KEY_MIN, 0);
     for (unsigned hops = 0;; hops++, n = a.next) {          /* the first leaf that holds keys */
@@ -322,7 +323,7 @@ int hint_zloc_build(hint_zloc_t *h, struct sp *t)
 }
 
 /* the work a fit done at once may take: SP_ZLOC_DEEPEN_CAP leaves, walked at ~4 units each and built at up to ~4 buckets of ~3, with room to spare */
-#define SP_ZLOC_FIT_NOW (32L * SP_ZLOC_DEEPEN_CAP)
+#define SP_ZLOC_FIT_NOW (ZLOC_ON(RELAY) ? 32L * SP_ZLOC_DEEPEN_CAP : __LONG_MAX__ / 2)
 
 /*
  * Fit the bucket bk (a crowded leaf pair: deepen; a sub-table outgrown: refit). Done at once, as far as
@@ -331,7 +332,8 @@ int hint_zloc_build(hint_zloc_t *h, struct sp *t)
  */
 void zloc_fit_bucket(hint_zloc_t *h, struct sp *t, zloc_bucket_t bk, int big)
 {
-    if (bk.depth >= SP_ZLOC_MAXDEPTH) return;
+    if (bk.depth >= SP_ZLOC_MAXDEPTH || !ZLOC_ON(SUBTABLES)) return;
+    if (!ZLOC_ON(RELAY)) big = 0;
     if (big) {
         if (h->relay.kind == ZLOC_IDLE) {
             fit_init(h, &h->relay, &bk);
@@ -345,7 +347,7 @@ void zloc_fit_bucket(hint_zloc_t *h, struct sp *t, zloc_bucket_t bk, int big)
     if (L.kind == ZLOC_IDLE) return;                        /* published, or nothing to fit */
     /* only a fit that is big goes on as the relay; one that stopped at a node being written (a hot end of the
        tree) is dropped: handing it on keeps every thread's sampled operations at the relay's lock */
-    if (h->relay.kind != ZLOC_IDLE || L.fit.build.count < SP_ZLOC_DEEPEN_CAP / 2) { zloc_relay_drop(&L); return; }
+    if (h->relay.kind != ZLOC_IDLE || (ZLOC_ON(RELAY) && L.fit.build.count < SP_ZLOC_DEEPEN_CAP / 2)) { zloc_relay_drop(&L); return; }
     h->relay = L;                                           /* the rest by relay */
     h->relay.fit.build.lens = &h->relay.fit.lens;           /* (it pointed into L) */
     SP_WR(h->duty, 1);

@@ -39,6 +39,7 @@ static inline uint64_t hent_e_q(uint64_t e)    { return e >> (2 * HENT_IDX_BITS)
 static inline uint64_t hent_make(uint64_t s, unsigned shift, uint32_t leaf, uint32_t next, uint64_t nf)
 {
     uint64_t q = 0;
+    if (!ZLOC_ON(NEXT)) next = 0;                            /* (ablation: an entry names one leaf) */
     if (next && nf > s) {
         uint64_t d = nf - s, qs = hent_qshift(shift);
         if (d < ((uint64_t)1 << shift)) {

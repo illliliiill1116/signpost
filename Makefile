@@ -1,6 +1,7 @@
 # make [MODE=release|debug|asan|tsan] [EXTRA="-DSP_FEAT_X=0 ..."] [BTAG=-name]   build library + tests
 # make test        build and run every test in MODE
 # make quick       the everyday check: debug + tsan, default features and the hostile hint (a few minutes)
+# make ablation    what each of zloc's mechanisms earns (eval/ablation.py)
 # make lint-hint   hint models use only the hint API (part of quick)
 # make matrix      the full sweep over MODES x FEATURE_SETS (see below); slow, run it before a release
 # make clean
@@ -83,8 +84,20 @@ matrix:
 # a long time; this keeps the two modes that find the most (assertions, data races)
 # and every hint model (the default zloc, none, hostile, and zloc small enough to build tables).
 QUICK_SETS := default: nop:-DSP_HINT=SP_HINT_NOP chaos:-DSP_HINT=SP_HINT_CHAOS zloc:-DSP_HINT=SP_HINT_ZLOC+-DSP_ZLOC_MIN_LEAVES=8
-quick: lint-hint
+quick: lint-hint ablation-build
 	$(MAKE) --no-print-directory matrix MODES="debug tsan" FEATURE_SETS="$(QUICK_SETS)"
+
+# zloc's mechanisms (src/base/config.h) can each be turned off to measure them; every one of those builds
+# must keep compiling (part of quick). make ablation runs them: eval's landings (deterministic, a few
+# minutes), and with ABLATION_ARGS=--hw real hardware too (an hour or so).
+ZLOC_MECHS    := REPAIR DEEPEN REFIT COPY EVENTS LENS NEXT CROWDED RELAY SUBTABLES REGROW
+ABLATION_ARGS :=
+ablation-build:
+	@for m in $(ZLOC_MECHS); do \
+	    $(MAKE) --no-print-directory MODE=debug BTAG=-off-$$m EXTRA="-DSP_ZLOC_OFF=SP_ZLOC_MECH_$$m" build/debug-off-$$m/libsignpost.a > /dev/null || exit 1; \
+	done; echo "ablation-build: ok"
+ablation:
+	python3 eval/ablation.py $(ABLATION_ARGS)
 
 # Hint models talk to the tree only through the hint API (src/hint/hint.h, "Decoupling"): no tree
 # headers, no struct sp, no node fields or node internals, no key representation (projections only,
@@ -241,4 +254,4 @@ bench-ext: xbench-sp
 	done
 	@rm -rf build/ext/w
 
-.PHONY: all test quick lint-hint matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp
+.PHONY: all test quick lint-hint ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp
