@@ -39,35 +39,44 @@ ebr_slot_t *ebr_register(void)
 static void free_list(node_t *n)
 {
     while (n) {
-        node_t *nx = n->next;
+        node_t *next = n->next;
         arena_free(n);
-        n = nx;
+        n = next;
     }
 }
 
-static void free_garbage(garb_t *g)
+static void free_garbage(garb_t *item)
 {
-    while (g) {
-        garb_t *nx = g->next;
-        g->fn(g->p);
-        free(g);
-        g = nx;
+    while (item) {
+        garb_t *next = item->next;
+        item->fn(item->p);
+        free(item);
+        item = next;
     }
 }
 
-/* move G from e to e+1 if every thread inside an operation entered in e */
+/*
+ * Move the global epoch from e to e+1 if every thread inside an operation entered in e.
+ *
+ *     epoch       e-1          e            e+1          e+2
+ *     retired     |--- X ---|                              X retired in epoch e-1 ...
+ *     operations      |---------|                          ... by now no operation that began
+ *                                  every one still running entered in e or later: X is unreachable
+ * A bucket retired in epoch r is freed once the global epoch is r + 2.
+ */
 static void try_advance(void)
 {
-    uint64_t e  = __atomic_load_n(&ebr_epoch, __ATOMIC_SEQ_CST);
-    unsigned hi = __atomic_load_n(&slots_hi, __ATOMIC_SEQ_CST);
+    uint64_t epoch = __atomic_load_n(&ebr_epoch, __ATOMIC_SEQ_CST);
+    unsigned hi    = __atomic_load_n(&slots_hi, __ATOMIC_SEQ_CST);
     for (unsigned i = 0; i < hi; i++) {
-        uint64_t s = __atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST);
-        if ((s & 1) && (s >> 1) != e) return;
+        uint64_t state = __atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST);
+        if ((state & 1) && (state >> 1) != epoch) return;   /* inside an operation that entered earlier */
     }
-    __atomic_compare_exchange_n(&ebr_epoch, &e, e + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    __atomic_compare_exchange_n(&ebr_epoch, &epoch, epoch + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
 
-static void adopt_orphans(uint64_t g)
+/* free the buckets exited threads left, once they are old enough at global epoch `now` */
+static void adopt_orphans(uint64_t now)
 {
     if (!__atomic_load_n(&orphan_count, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&orphan_mu);
@@ -76,8 +85,8 @@ static void adopt_orphans(uint64_t g)
     node_t  *ready_nodes = NULL;
     garb_t  *ready_garb = NULL;
     while (o) {
-        orphan_t *nx = o->next;
-        if (o->ep + 2 <= g) {
+        orphan_t *next = o->next;
+        if (o->ep + 2 <= now) {
             if (o->nodes) {                            /* splice the bucket onto the ready list */
                 node_t *tail = o->nodes;
                 while (tail->next) tail = tail->next;
@@ -96,7 +105,7 @@ static void adopt_orphans(uint64_t g)
             o->next = keep;
             keep = o;
         }
-        o = nx;
+        o = next;
     }
     orphans = keep;
     pthread_mutex_unlock(&orphan_mu);
@@ -104,30 +113,30 @@ static void adopt_orphans(uint64_t g)
     free_garbage(ready_garb);
 }
 
-static void reclaim(tl_t *l)
+static void reclaim(tl_t *local)
 {
     try_advance();
-    uint64_t g = __atomic_load_n(&ebr_epoch, __ATOMIC_SEQ_CST);
-    for (int b = 0; b < 3; b++) {
-        if (l->limbo[b].head && l->limbo[b].ep + 2 <= g) {
-            node_t *h = l->limbo[b].head;
-            l->limbo[b].head = NULL;
-            free_list(h);
+    uint64_t now = __atomic_load_n(&ebr_epoch, __ATOMIC_SEQ_CST);
+    for (int bucket = 0; bucket < 3; bucket++) {
+        if (local->limbo[bucket].head && local->limbo[bucket].ep + 2 <= now) {
+            node_t *nodes = local->limbo[bucket].head;
+            local->limbo[bucket].head = NULL;
+            free_list(nodes);
         }
-        if (l->garbage[b].head && l->garbage[b].ep + 2 <= g) {
-            garb_t *h = l->garbage[b].head;
-            l->garbage[b].head = NULL;
-            free_garbage(h);
+        if (local->garbage[bucket].head && local->garbage[bucket].ep + 2 <= now) {
+            garb_t *items = local->garbage[bucket].head;
+            local->garbage[bucket].head = NULL;
+            free_garbage(items);
         }
     }
-    adopt_orphans(g);
+    adopt_orphans(now);
 }
 
-static inline void scan_tick(tl_t *l)
+static inline void scan_tick(tl_t *local)
 {
-    if (++l->since_scan >= SP_EBR_SCAN) {
-        l->since_scan = 0;
-        reclaim(l);
+    if (++local->since_scan >= SP_EBR_SCAN) {
+        local->since_scan = 0;
+        reclaim(local);
     }
 }
 
@@ -136,22 +145,22 @@ static inline uint64_t retire_epoch(void) { return __atomic_fetch_add(&ebr_epoch
 
 void ebr_retire(void *p, void (*fn)(void *))
 {
-    garb_t *r = malloc(sizeof *r);
-    if (!r) mem_die("out of memory");
-    r->p  = p;
-    r->fn = fn;
-    tl_t *l = self();
-    uint64_t e = retire_epoch();
-    gbucket_t *b = &l->garbage[e % 3];
-    if (b->head && b->ep != e) {                       /* older by a multiple of 3 epochs: long safe */
-        garb_t *h = b->head;
-        b->head = NULL;
-        free_garbage(h);
+    garb_t *item = malloc(sizeof *item);
+    if (!item) mem_die("out of memory");
+    item->p  = p;
+    item->fn = fn;
+    tl_t     *local  = self();
+    uint64_t  epoch  = retire_epoch();
+    gbucket_t *bucket = &local->garbage[epoch % 3];
+    if (bucket->head && bucket->ep != epoch) {         /* older by a multiple of 3 epochs: long safe */
+        garb_t *items = bucket->head;
+        bucket->head = NULL;
+        free_garbage(items);
     }
-    r->next = b->head;
-    b->head = r;
-    b->ep   = e;
-    scan_tick(l);
+    item->next   = bucket->head;
+    bucket->head = item;
+    bucket->ep   = epoch;
+    scan_tick(local);
 }
 
 /* a bucket of an exiting thread (nodes or garbage), for whoever reclaims next */
@@ -170,13 +179,13 @@ static void orphan(node_t *nodes, garb_t *garbage, uint64_t ep)
 }
 
 /* thread exit: hand the buckets to whoever reclaims next, release the slot */
-void ebr_thread_exit(tl_t *l)
+void ebr_thread_exit(tl_t *local)
 {
-    for (int b = 0; b < 3; b++) {
-        if (l->limbo[b].head) orphan(l->limbo[b].head, NULL, l->limbo[b].ep);
-        if (l->garbage[b].head) orphan(NULL, l->garbage[b].head, l->garbage[b].ep);
-        l->limbo[b].head = NULL;
-        l->garbage[b].head = NULL;
+    for (int bucket = 0; bucket < 3; bucket++) {
+        if (local->limbo[bucket].head)   orphan(local->limbo[bucket].head, NULL, local->limbo[bucket].ep);
+        if (local->garbage[bucket].head) orphan(NULL, local->garbage[bucket].head, local->garbage[bucket].ep);
+        local->limbo[bucket].head   = NULL;
+        local->garbage[bucket].head = NULL;
     }
     if (ebr_my_slot) {
         __atomic_store_n(&ebr_my_slot->state, 0, __ATOMIC_SEQ_CST);
@@ -189,23 +198,23 @@ void ebr_thread_exit(tl_t *l)
 
 void node_retire(node_t *n)
 {
-    tl_t *l = self();
-    uint64_t e = retire_epoch();
-    limbo_t *b = &l->limbo[e % 3];
-    if (b->head && b->ep != e) {
-        node_t *h = b->head;
-        b->head = NULL;
-        free_list(h);
+    tl_t    *local  = self();
+    uint64_t epoch  = retire_epoch();
+    limbo_t *bucket = &local->limbo[epoch % 3];
+    if (bucket->head && bucket->ep != epoch) {         /* older by a multiple of 3 epochs: long safe */
+        node_t *nodes = bucket->head;
+        bucket->head = NULL;
+        free_list(nodes);
     }
-    SP_WR(n->next, b->head);
-    b->head = n;
-    b->ep   = e;
-    scan_tick(l);
+    SP_WR(n->next, bucket->head);
+    bucket->head = n;
+    bucket->ep   = epoch;
+    scan_tick(local);
 }
 
 void ebr_quiesce(void)
 {
-    tl_t *l = self();
+    tl_t *local = self();
     for (int i = 0; i < 3; i++) try_advance();
-    reclaim(l);
+    reclaim(local);
 }

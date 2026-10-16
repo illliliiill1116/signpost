@@ -32,7 +32,7 @@ static void reserve(void)
 }
 
 /* caller holds mu; cut `want` nodes (at most) from the current chunk, starting a new one if needed */
-static void carve(size_t want, tl_t *l)
+static void carve(size_t want, tl_t *local)
 {
     while (want--) {
         if (!chunk_left) {
@@ -52,34 +52,34 @@ static void carve(size_t want, tl_t *l)
         chunk_left--;
         carved++;
         SP_WR(n->level, SP_LEVEL_DEAD);
-        SP_WR(n->next, l->cache);
-        l->cache = n;
-        l->ncache++;
+        SP_WR(n->next, local->cache);
+        local->cache = n;
+        local->ncache++;
     }
 }
 
-static void refill(tl_t *l)
+static void refill(tl_t *local)
 {
     pthread_mutex_lock(&mu);
-    while (l->ncache < BATCH && gfree) {
+    while (local->ncache < BATCH && gfree) {
         node_t *n = gfree;
         gfree = n->next;
-        SP_WR(n->next, l->cache);
-        l->cache = n;
-        l->ncache++;
+        SP_WR(n->next, local->cache);
+        local->cache = n;
+        local->ncache++;
     }
-    if (!l->ncache) carve(BATCH, l);
+    if (!local->ncache) carve(BATCH, local);
     pthread_mutex_unlock(&mu);
 }
 
 /* push `count` nodes from the cache to the global pool */
-static void spill(tl_t *l, unsigned count)
+static void spill(tl_t *local, unsigned count)
 {
     pthread_mutex_lock(&mu);
-    while (count-- && l->cache) {
-        node_t *n = l->cache;
-        l->cache = n->next;
-        l->ncache--;
+    while (count-- && local->cache) {
+        node_t *n = local->cache;
+        local->cache = n->next;
+        local->ncache--;
         SP_WR(n->next, gfree);
         gfree = n;
     }
@@ -88,11 +88,11 @@ static void spill(tl_t *l, unsigned count)
 
 node_t *node_alloc(void)
 {
-    tl_t *l = self();
-    if (!l->cache) refill(l);
-    node_t *n = l->cache;
-    l->cache = n->next;
-    l->ncache--;
+    tl_t *local = self();
+    if (!local->cache) refill(local);
+    node_t *n = local->cache;
+    local->cache = n->next;
+    local->ncache--;
     SP_ASSERT(!(n->ctrl & VL_WRITER) && n->level == SP_LEVEL_DEAD);
     SP_WR(n->next, NULL);
     SP_WR(n->num, 0);
@@ -121,12 +121,12 @@ void arena_free(node_t *n)
 #endif
     SP_WR(n->level, SP_LEVEL_DEAD);
     SP_WR(n->owner, 0);
-    tl_t *l = self();
-    SP_WR(n->next, l->cache);
-    l->cache = n;
-    l->ncache++;
+    tl_t *local = self();
+    SP_WR(n->next, local->cache);
+    local->cache = n;
+    local->ncache++;
     __atomic_fetch_sub(&live, 1, __ATOMIC_RELAXED);
-    if (l->ncache > CACHE_MAX) spill(l, BATCH);
+    if (local->ncache > CACHE_MAX) spill(local, BATCH);
 }
 
 void node_release(node_t *n)
@@ -151,7 +151,7 @@ void mem_stats(mem_stats_t *st)
     st->live = __atomic_load_n(&live, __ATOMIC_RELAXED);
 }
 
-void arena_thread_exit(tl_t *l)
+void arena_thread_exit(tl_t *local)
 {
-    spill(l, l->ncache);
+    spill(local, local->ncache);
 }

@@ -16,10 +16,10 @@ void mem_die(const char *msg)
 
 static void tl_exit(void *p)
 {
-    tl_t *l = p;
-    ebr_thread_exit(l);
-    arena_thread_exit(l);
-    l->inited = 0;
+    tl_t *local = p;
+    ebr_thread_exit(local);
+    arena_thread_exit(local);
+    local->inited = 0;
 }
 
 static void tl_make_key(void) { pthread_key_create(&tl_key, tl_exit); }

@@ -2,6 +2,10 @@
  * walk.h -- how an operation finds its leaf: the optimistic descent from the
  * root, and landing on a leaf proposed by the hint model. Static inline so each
  * operation compiles its own copy; private to src/tree/.
+ *
+ * Names used throughout src/tree/: n is a node and v the version it was read
+ * under; path[l] / versions[l] are the node a descent passed on level l and its
+ * version; height is the number of levels the descent used.
  */
 #ifndef SP_TREE_WALK_H
 #define SP_TREE_WALK_H
@@ -9,7 +13,7 @@
 #include "tree/tree.h"
 
 /*
- * Optimistic top-down descent. On return nd[l] / nv[l] = the node covering
+ * Optimistic top-down descent. On return path[l] / versions[l] = the node covering
  * `key` at level l and the (unlocked) version it had when we read it; the
  * height that was used is returned. Only what is needed to follow pointers
  * safely is validated here: the caller validates whatever it acts on.
@@ -18,19 +22,29 @@
  * used, and once more after the child's version is read, so the child pointer
  * is known to have been current at the moment the child's version was taken.
  * Walking right on a level needs the same check for `next`.
+ *
+ *     level 2      [ root ]                       1. read root's version v2
+ *                     |  child = kids[route(key)]  2. read the pointer, check v2
+ *                     v                            3. read child's version v1, check v2 again:
+ *     level 1      [ P ] --next--> [ P' ]             the pointer was current when v1 was taken
+ *                     |               ^ key >= P.hi: step right, the same three steps on `next`
+ *                     v
+ *     level 0      [ leaf ]                        a node being written (v locked): re-read it
+ *                                                  from its parent if the parent is unchanged,
+ *                                                  else start over from the root
  */
-static inline unsigned descend(sp_t *t, sp_key_t key, node_t **nd, uint64_t *nv)
+static inline unsigned descend(sp_t *t, sp_key_t key, node_t **path, uint64_t *versions)
 {
-    unsigned h, top, l;
+    unsigned height, top, level;
     node_t  *n;
     uint64_t v;
 restart:
     SP_CPU_RELAX();
-    h   = SP_RD_ACQ(t->height);
-    top = h - 1;
-    l   = top;
-    n   = t->head[top];
-    v   = vl_load(&n->ctrl);
+    height = SP_RD_ACQ(t->height);
+    top    = height - 1;
+    level  = top;
+    n      = t->head[top];
+    v      = vl_load(&n->ctrl);
     for (;;) {
         for (;;) {                                   /* while key is to the right of this node */
             int right = node_fence_le_opt(n, v, &n->hi, key);
@@ -38,39 +52,39 @@ restart:
             if (!right) break;
             node_t *next = SP_RD_ACQ(n->next);
             if (!next) goto restart;
-            uint64_t next_v = vl_load(&next->ctrl);
-            if ((v & VL_WRITER) || !vl_valid(&n->ctrl, v)) goto restart;
+            uint64_t next_version = vl_load(&next->ctrl);
+            if ((v & VL_WRITER) || !vl_valid(&n->ctrl, v)) goto restart;   /* hi and next were n's when next was read */
             n = next;
-            v = next_v;
+            v = next_version;
         }
         if (v & VL_WRITER) {
             /* being written. If the parent is unchanged, just re-read this child from it. */
-            if (l < top) {
+            if (level < top) {
                 SP_CPU_RELAX();
-                if (vl_valid(&nd[l + 1]->ctrl, nv[l + 1])) {
-                    l++;
-                    n = nd[l];
-                    v = nv[l];
+                if (vl_valid(&path[level + 1]->ctrl, versions[level + 1])) {
+                    level++;
+                    n = path[level];
+                    v = versions[level];
                     goto down;
                 }
             }
             goto restart;
         }
-        nd[l] = n;
-        nv[l] = v;
+        path[level]     = n;
+        versions[level] = v;
 down:
-        if (l == 0) return h;
-        uint32_t i = node_route_opt(n, v, key);
-        if (i == SP_RESTART) goto restart;
-        slot_t *cs = &node_kids(n)[i];
-        SP_TOUCH(cs, sizeof *cs);
-        node_t *child = SP_RD(cs->kid);
-        if (!child || !vl_valid(&n->ctrl, v)) goto restart;
-        uint64_t child_v = vl_load(&child->ctrl);
-        if (!vl_valid(&n->ctrl, v)) goto restart;
+        if (level == 0) return height;
+        uint32_t pos = node_route_opt(n, v, key);
+        if (pos == SP_RESTART) goto restart;
+        slot_t *slot = &node_kids(n)[pos];
+        SP_TOUCH(slot, sizeof *slot);
+        node_t *child = SP_RD(slot->kid);
+        if (!child || !vl_valid(&n->ctrl, v)) goto restart;     /* the pointer was n's ... */
+        uint64_t child_version = vl_load(&child->ctrl);
+        if (!vl_valid(&n->ctrl, v)) goto restart;               /* ... and still was when child's version was taken */
         n = child;
-        v = child_v;
-        l--;
+        v = child_version;
+        level--;
     }
 }
 
@@ -83,72 +97,78 @@ down:
  * after reading the leaf, which also covers every check made on the leaf here
  * (in particular that it IS a leaf: level is checked on every node, against the
  * level the walk is on, under the version that is handed on). NULL = no usable
- * candidate: descend from the root. `o` is filled in for hint_feedback either way.
+ * candidate: descend from the root. `obs` is filled in for hint_feedback either way.
  *
- * o->hops counts the steps right on all levels together (at most SP_HINT_MAX_HOPS);
- * o->level is the candidate's level, i.e. the steps down after the landing.
+ *     candidate  [ C ] ---> [ C' ] ---> [ C'' ]     right while key >= hi (at most
+ *                                          |         SP_HINT_MAX_HOPS steps, all levels together)
+ *                                          v         then down, as descend does
+ *                                       [ leaf ]
+ *     rejected at once: locked, not a live node of this tree, or lo > key (the lemma's only condition)
+ *
+ * obs->hops counts the steps right on all levels together (at most SP_HINT_MAX_HOPS);
+ * obs->level is the candidate's level, i.e. the steps down after the landing.
  *
  * land_from does the checking for a given candidate n (tests call it directly).
  */
-static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout, hint_obs_t *o);
+static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, hint_obs_t *obs);
 
-static inline node_t *land(sp_t *t, sp_key_t key, uint64_t *vout, hint_obs_t *o)
+static inline node_t *land(sp_t *t, sp_key_t key, uint64_t *version_out, hint_obs_t *obs)
 {
-    *o = (hint_obs_t){.leaf = NULL, .outcome = SP_OBS_NONE};
+    *obs = (hint_obs_t){.leaf = NULL, .outcome = SP_OBS_NONE};
 #if SP_FEAT_METER
     hint_loads_tl = 0;
 #endif
     node_t *n = hint_land(&t->hint, key);
 #if SP_FEAT_METER
-    o->loads = hint_loads_tl > 255 ? 255 : (uint8_t)hint_loads_tl;
+    obs->loads = hint_loads_tl > 255 ? 255 : (uint8_t)hint_loads_tl;
 #endif
-    return land_from(t, key, n, vout, o);
+    return land_from(t, key, n, version_out, obs);
 }
 
-static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vout, hint_obs_t *o)
+static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, hint_obs_t *obs)
 {
     if (!n) return NULL;
-    o->outcome = SP_OBS_REJECTED;
+    obs->outcome = SP_OBS_REJECTED;
     uint64_t v = vl_load(&n->ctrl);
-    unsigned l = SP_RD(n->level);                      /* the level the walk is on; checked below like everything else */
-    if (l >= SP_MAX_HEIGHT) return NULL;               /* also SP_LEVEL_DEAD */
-    o->level = (uint8_t)l;
+    unsigned level = SP_RD(n->level);                  /* the level the walk is on; checked below like everything else */
+    if (level >= SP_MAX_HEIGHT) return NULL;           /* also SP_LEVEL_DEAD */
+    obs->level = (uint8_t)level;
     for (unsigned hops = 0;;) {
-        if ((v & VL_WRITER) || SP_RD(n->level) != l || SP_RD(n->owner) != t->id ||
+        if ((v & VL_WRITER) || SP_RD(n->level) != level || SP_RD(n->owner) != t->id ||
             node_fence_le_opt(n, v, &n->lo, key) != 1)                 /* above key, or unreadable */
             return NULL;
         int right = node_fence_le_opt(n, v, &n->hi, key);
         if (right < 0) return NULL;
-        if (!right) {
-            if (l == 0) {
-                o->hops    = (uint8_t)hops;
-                o->outcome = hops ? SP_OBS_WALKED : SP_OBS_HIT;
-                *vout      = v;
+        if (!right) {                                  /* n covers key: down, or done at the leaf */
+            if (level == 0) {
+                obs->hops    = (uint8_t)hops;
+                obs->outcome = hops ? SP_OBS_WALKED : SP_OBS_HIT;
+                *version_out = v;
                 return n;
             }
-            uint32_t i = node_route_opt(n, v, key);
-            if (i == SP_RESTART) return NULL;
-            slot_t *cs = &node_kids(n)[i];
-            SP_TOUCH(cs, sizeof *cs);
-            node_t *child = SP_RD(cs->kid);
+            uint32_t pos = node_route_opt(n, v, key);
+            if (pos == SP_RESTART) return NULL;
+            slot_t *slot = &node_kids(n)[pos];
+            SP_TOUCH(slot, sizeof *slot);
+            node_t *child = SP_RD(slot->kid);
             if (!child || !vl_valid(&n->ctrl, v)) return NULL;
-            uint64_t child_v = vl_load(&child->ctrl);
-            if (!vl_valid(&n->ctrl, v)) return NULL;  /* child was n's child for key when its version was taken */
+            uint64_t child_version = vl_load(&child->ctrl);
+            if (!vl_valid(&n->ctrl, v)) return NULL;   /* child was n's child for key when its version was taken */
             n = child;
-            v = child_v;
-            l--;
+            v = child_version;
+            level--;
             continue;
         }
         if (hops == SP_HINT_MAX_HOPS) {
-            o->outcome = SP_OBS_FALLBACK;
+            obs->outcome = SP_OBS_FALLBACK;
             return NULL;
         }
         node_t *next = SP_RD_ACQ(n->next);
         if (!next) return NULL;
-        uint64_t next_v = vl_load(&next->ctrl);
+        uint64_t next_version = vl_load(&next->ctrl);
         if (!vl_valid(&n->ctrl, v)) return NULL;       /* n->hi / n->next were torn */
         n = next;
-        v = next_v;
+        v = next_version;
         hops++;
     }
 }
@@ -164,11 +184,11 @@ enum { LEAF_RETRY = -1, SLOW_PATH = -3 };
 /*
  * The common case of land, for the fast paths: the model's candidate is itself an unlocked leaf of t
  * covering key, exactly what land_from accepts with no step (a locked candidate is waited for once:
- * on a hot leaf, YCSB A at 16 threads +7%). Returns it (version in *vout) or NULL;
+ * on a hot leaf, YCSB A at 16 threads +7%). Returns it (version in *version_out) or NULL;
  * NULL says nothing about why, and the caller does the whole operation again through land.
  * Writes nothing to memory: an observation of this case is all constants (land_leaf_done).
  */
-static inline node_t *land_leaf(sp_t *t, sp_key_t key, uint64_t *vout)
+static inline node_t *land_leaf(sp_t *t, sp_key_t key, uint64_t *version_out)
 {
     node_t *n = hint_land(&t->hint, key);
     if (!n) return NULL;
@@ -180,38 +200,38 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, uint64_t *vout)
     if ((v & VL_WRITER) || SP_RD(n->level) != 0 || SP_RD(n->owner) != t->id ||
         node_fence_le_opt(n, v, &n->lo, key) != 1 || node_fence_le_opt(n, v, &n->hi, key) != 0)
         return NULL;
-    *vout = v;
+    *version_out = v;
     return n;
 }
 
 /* the operation finished on leaf n, landed by land_leaf: the observation land_from and land_done would make */
 static inline void land_leaf_done(sp_t *t, sp_key_t key, node_t *n)
 {
-    hint_obs_t o = {.leaf = n, .outcome = SP_OBS_HIT};
-    hint_feedback(&t->hint, t, key, &o);
+    hint_obs_t obs = {.leaf = n, .outcome = SP_OBS_HIT};
+    hint_feedback(&t->hint, t, key, &obs);
 }
 
 /* the landing was not used after all (the leaf changed under us) */
-static inline void land_failed(hint_obs_t *o) { o->outcome = SP_OBS_REJECTED; }
+static inline void land_failed(hint_obs_t *obs) { obs->outcome = SP_OBS_REJECTED; }
 
 /* the operation finished on `leaf`, a validated leaf covering key (NULL: it finished some other way, e.g. by a split) */
-static inline void land_done(sp_t *t, int op, sp_key_t key, hint_obs_t *o, node_t *leaf)
+static inline void land_done(sp_t *t, int op, sp_key_t key, hint_obs_t *obs, node_t *leaf)
 {
 #if SP_FEAT_METER
-    __atomic_fetch_add(&t->meter.outcome[op][o->outcome], 1, __ATOMIC_RELAXED);
-    if (o->outcome == SP_OBS_WALKED) __atomic_fetch_add(&t->meter.hops[op][o->hops], 1, __ATOMIC_RELAXED);
-    if ((o->outcome == SP_OBS_HIT || o->outcome == SP_OBS_WALKED) && o->level) {
-        __atomic_fetch_add(&t->meter.levels[op], o->level, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&t->meter.outcome[op][obs->outcome], 1, __ATOMIC_RELAXED);
+    if (obs->outcome == SP_OBS_WALKED) __atomic_fetch_add(&t->meter.hops[op][obs->hops], 1, __ATOMIC_RELAXED);
+    if ((obs->outcome == SP_OBS_HIT || obs->outcome == SP_OBS_WALKED) && obs->level) {
+        __atomic_fetch_add(&t->meter.levels[op], obs->level, __ATOMIC_RELAXED);
         __atomic_fetch_add(&t->meter.up[op], 1, __ATOMIC_RELAXED);
-        if (o->hops == 0) __atomic_fetch_add(&t->meter.up_hit[op], 1, __ATOMIC_RELAXED);
-        if (o->hops <= 1) __atomic_fetch_add(&t->meter.up_near[op], 1, __ATOMIC_RELAXED);
+        if (obs->hops == 0) __atomic_fetch_add(&t->meter.up_hit[op], 1, __ATOMIC_RELAXED);
+        if (obs->hops <= 1) __atomic_fetch_add(&t->meter.up_near[op], 1, __ATOMIC_RELAXED);
     }
-    __atomic_fetch_add(&t->meter.loads[op], o->loads, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&t->meter.loads[op], obs->loads, __ATOMIC_RELAXED);
 #else
     (void)op;
 #endif
-    o->leaf = leaf;
-    hint_feedback(&t->hint, t, key, o);
+    obs->leaf = leaf;
+    hint_feedback(&t->hint, t, key, obs);
 }
 
 #endif

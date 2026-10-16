@@ -61,35 +61,44 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
  * The separator of a leaf split at mid: the shortest string above the left half's last key and no greater
  * than the right half's first (the first key cut after the first byte where they differ: docs/leaf.md P1),
  * so that it usually fits in a head and needs no copy. Trees of 8-byte keys take the first key as it is.
+ *
+ *     left half's last   "apple-pie"
+ *     right half's first "apricot"         separator "apr": > "apple-pie", <= "apricot"
  */
 static inline sp_key_t leaf_separator(sp_t *t, node_t *n, uint32_t mid)
 {
-    const slot_t *sl = node_vals(n, t->kf);
-    if (!t->kf) return node_leaf_key(NULL, node_heads(n)[mid], sl[mid].val);
-    sp_key_t a = node_record_key_(t->kf, sl[mid - 1].val), b = node_record_key_(t->kf, sl[mid].val);
-    return sp_key_prefix(b, sp_key_cpl(a, b) + 1);
+    const slot_t *vals = node_vals(n, t->kf);
+    if (!t->kf) return node_leaf_key(NULL, node_heads(n)[mid], vals[mid].val);
+    sp_key_t last_left = node_record_key_(t->kf, vals[mid - 1].val), first_right = node_record_key_(t->kf, vals[mid].val);
+    return sp_key_prefix(first_right, sp_key_cpl(last_left, first_right) + 1);
 }
 
 /*
- * Move the entries of the locked node n from mid on into the pre-locked private node s
- * and link s in as n's right neighbour. The caller adds (s->lo, s) one level up.
- * The separator is copied for s->lo and for n->hi; n's old hi moves to s.
+ * Move the entries of the locked node n from mid on into the pre-locked private node `sibling` and link it
+ * in as n's right neighbour. The caller adds (sibling->lo, sibling) one level up. The separator is copied
+ * for sibling->lo and for n->hi; n's old hi moves to the sibling.
+ *
+ *     before    n [lo ............................................. hi)  -> next
+ *     after     n [lo ........ sep)  -> sibling [sep ............. hi)  -> next
+ *                  entries 0..mid-1              entries mid..num-1
  */
-static inline void split_into(sp_t *t, node_t *n, node_t *s, uint32_t mid)
+static inline void split_into(sp_t *t, node_t *n, node_t *sibling, uint32_t mid)
 {
     sp_key_t sep = n->level ? node_ikeys(n)[mid] : leaf_separator(t, n, mid);
-    node_init(s, n->level, key_own(sep), n->hi);
-    SP_WR(s->owner, t->id);
-    SP_WR(s->next, n->next);
-    node_move_tail(n, s, mid, t->kf);
+    node_init(sibling, n->level, key_own(sep), n->hi);
+    SP_WR(sibling->owner, t->id);
+    SP_WR(sibling->next, n->next);
+    node_move_tail(n, sibling, mid, t->kf);
     sp_key_wr(n->hi, key_own(sep));
     if (!n->level && t->kf) {         /* each half's prefix (node.h): its fences share at least n's pfx bytes */
-        unsigned p = n->pfx, pl = (unsigned)sp_key_cpl(n->lo, n->hi), pr = (unsigned)sp_key_cpl(s->lo, s->hi);
-        if (pr >= p + SP_PFX_STEP) node_leaf_heads_at(s, t->kf, pr);
-        else                       SP_WR(s->pfx, (uint16_t)p);
-        if (pl >= p + SP_PFX_STEP) node_leaf_heads_at(n, t->kf, pl);
+        unsigned pfx = n->pfx;
+        unsigned left_common  = (unsigned)sp_key_cpl(n->lo, n->hi);
+        unsigned right_common = (unsigned)sp_key_cpl(sibling->lo, sibling->hi);
+        if (right_common >= pfx + SP_PFX_STEP) node_leaf_heads_at(sibling, t->kf, right_common);   /* worth new heads */
+        else                                   SP_WR(sibling->pfx, (uint16_t)pfx);
+        if (left_common >= pfx + SP_PFX_STEP)  node_leaf_heads_at(n, t->kf, left_common);
     }
-    SP_WR_REL(n->next, s);            /* s is fully built; a reader finding it sees it locked */
+    SP_WR_REL(n->next, sibling);      /* the sibling is fully built; a reader finding it sees it locked */
 }
 
 /*
@@ -118,125 +127,134 @@ typedef struct {
     unsigned count, used;
 } pool_t;
 
-static void pool_fill(pool_t *p, unsigned want)
+static void pool_fill(pool_t *pool, unsigned want)
 {
-    for (; p->count < want; p->count++) {
-        p->n[p->count] = node_alloc();
-        vl_lock(&p->n[p->count]->ctrl);
+    for (; pool->count < want; pool->count++) {
+        pool->n[pool->count] = node_alloc();
+        vl_lock(&pool->n[pool->count]->ctrl);
     }
 }
 
-static node_t *pool_take(pool_t *p) { return p->n[p->used++]; }
+static node_t *pool_take(pool_t *pool) { return pool->n[pool->used++]; }
 
 /* the nodes a split did not take go back, unpublished */
-static void pool_release(pool_t *p)
+static void pool_release(pool_t *pool)
 {
-    for (unsigned u = p->used; u < p->count; u++) {
-        vl_unlock(&p->n[u]->ctrl);
-        node_release(p->n[u]);
+    for (unsigned i = pool->used; i < pool->count; i++) {
+        vl_unlock(&pool->n[i]->ctrl);
+        node_release(pool->n[i]);
     }
 }
 
-/* lock nd[top..0] with the versions in nv, top down: all of them (1), or none (0, having waited for the one that was taken) */
-static int lock_path(node_t **nd, uint64_t *nv, int top)
+/* lock path[top..0] with their versions, top down: all of them (1), or none (0, having waited for the one that was taken) */
+static int lock_path(node_t **path, uint64_t *versions, int top)
 {
-    int l = top;
-    while (l >= 0 && vl_upgrade(&nd[l]->ctrl, nv[l])) l--;
-    if (l < 0) return 1;
-    for (int u = top; u > l; u--) vl_abort(&nd[u]->ctrl, nv[u]);
-    vl_wait(&nd[l]->ctrl);
+    int level = top;
+    while (level >= 0 && vl_upgrade(&path[level]->ctrl, versions[level])) level--;
+    if (level < 0) return 1;
+    for (int i = top; i > level; i--) vl_abort(&path[i]->ctrl, versions[i]);   /* unchanged: give them back as they were */
+    vl_wait(&path[level]->ctrl);
     return 0;
 }
 
-/* the old root (level h - 1) split: a new root on level h holds it and its new sibling (sep, s) */
-static void grow_root(sp_t *t, unsigned h, node_t *root, sp_key_t sep, slot_t s)
+/* the old root (level height - 1) split: a new root on level `height` holds it and its new sibling (sep, sibling) */
+static void grow_root(sp_t *t, unsigned height, node_t *root, sp_key_t sep, slot_t sibling)
 {
-    node_init(root, h, SP_KEY_MIN, SP_KEY_MAX);
+    node_init(root, height, SP_KEY_MIN, SP_KEY_MAX);
     SP_WR(root->owner, t->id);
-    node_insert_at(root, 0, SP_KEY_MIN, (slot_t){.kid = t->head[h - 1]}, t->kf);
-    node_insert_at(root, 1, sep, s, t->kf);
-    t->head[h] = root;
-    SP_WR_REL(t->height, h + 1);
+    node_insert_at(root, 0, SP_KEY_MIN, (slot_t){.kid = t->head[height - 1]}, t->kf);
+    node_insert_at(root, 1, sep, sibling, t->kf);
+    t->head[height] = root;
+    SP_WR_REL(t->height, height + 1);
 }
 
 /*
- * The split path: the leaf nd[0] is full (nd, nv and h from the descent). Levels 0..W-1 split and level
- * W, the lowest with room, takes the last separator; if every level is full (W == h) the root splits as
- * well and a new level is made. Every node it changes is locked first, with the version the descent read
- * (lock_path). Returns 1 done, 0 something changed (descend again).
+ * The split path: the leaf path[0] is full (path, versions and height from the descent). Levels
+ * 0..room_level-1 split and room_level, the lowest level with room, takes the last separator; if every
+ * level is full (room_level == height) the root splits as well and a new level is made.
+ *
+ *     level 2   [        A        ]  room for one more: takes (sep1, B')  <- room_level = 2
+ *     level 1   [   B: full   ] -> [ B' ]   split; (sep1, B') goes up
+ *     level 0   [ C: full ] -> [ C' ]       split; the key goes into C or C'; (sep0, C') goes up to B or B'
+ *
+ * Every node it changes is locked first, top down, with the version the descent read (lock_path): all or
+ * nothing, so writers never wait on each other while holding a lock. Returns 1 done, 0 something changed
+ * (descend again).
  */
-static int put_split(sp_t *t, sp_key_t key, uint64_t val, node_t **nd, uint64_t *nv, unsigned h, pool_t *pool)
+static int put_split(sp_t *t, sp_key_t key, uint64_t val, node_t **path, uint64_t *versions, unsigned height, pool_t *pool)
 {
-    unsigned W = 1;
-    while (W < h && node_full(nd[W])) W++;
-    if (W == h && h == SP_MAX_HEIGHT) {
+    unsigned room_level = 1;
+    while (room_level < height && node_full(path[room_level])) room_level++;
+    int new_root = room_level == height;
+    if (new_root && height == SP_MAX_HEIGHT) {
         fprintf(stderr, "signpost: tree height would exceed SP_MAX_HEIGHT (%d)\n", (int)SP_MAX_HEIGHT);
         abort();
     }
-    pool_fill(pool, W + (W == h));                    /* W splits (+ a new root) */
+    pool_fill(pool, room_level + new_root);           /* one node per split level (+ a new root) */
 
-    int top = W == h ? (int)h - 1 : (int)W;
-    if (!lock_path(nd, nv, top)) return 0;
-    if (W == h && SP_RD_ACQ(t->height) != h) {        /* someone grew the tree after we read `h` */
-        for (int u = top; u >= 0; u--) vl_abort(&nd[u]->ctrl, nv[u]);
+    int top = new_root ? (int)height - 1 : (int)room_level;
+    if (!lock_path(path, versions, top)) return 0;
+    if (new_root && SP_RD_ACQ(t->height) != height) { /* someone grew the tree after we read `height` */
+        for (int i = top; i >= 0; i--) vl_abort(&path[i]->ctrl, versions[i]);
         return 0;
     }
 
-    /* levels 0..W-1 split; the entry carried up is (ik, is) */
-    sp_key_t ik = key;
-    slot_t   is = {.val = val};
-    for (unsigned lv = 0; lv < W; lv++) {
-        node_t  *n = nd[lv], *s = pool_take(pool);
-        uint32_t at = node_lower_bound(t, n, ik), mid = split_point(n, at);
-        split_into(t, n, s, mid);
-        if (sp_key_lt(ik, s->lo)) node_insert_at(n, at, ik, is, t->kf);   /* (at <= mid: the left part is n's first mid) */
-        else                      node_insert_at(s, at - mid, ik, is, t->kf);
-        if (lv == 0) {
-            hint_split_t ev = {.left = n, .right = s, .succ = s->next, .left_lo = n->lo, .right_lo = s->lo, .right_hi = s->hi};
+    /* levels 0..room_level-1 split; the entry carried up is (sep, sep_slot), first the key itself */
+    sp_key_t sep      = key;
+    slot_t   sep_slot = {.val = val};
+    for (unsigned level = 0; level < room_level; level++) {
+        node_t  *n = path[level], *sibling = pool_take(pool);
+        uint32_t at = node_lower_bound(t, n, sep), mid = split_point(n, at);
+        split_into(t, n, sibling, mid);
+        if (sp_key_lt(sep, sibling->lo)) node_insert_at(n, at, sep, sep_slot, t->kf);   /* (at <= mid: the left part is n's first mid) */
+        else                             node_insert_at(sibling, at - mid, sep, sep_slot, t->kf);
+        if (level == 0) {
+            hint_split_t ev = {.left = n, .right = sibling, .succ = sibling->next,
+                               .left_lo = n->lo, .right_lo = sibling->lo, .right_hi = sibling->hi};
             hint_on_split(&t->hint, &ev);
         }
-        ik     = key_own(s->lo);              /* the separator one level up: its own copy */
-        is.kid = s;
+        sep          = key_own(sibling->lo);  /* the separator one level up: its own copy */
+        sep_slot.kid = sibling;
     }
-    if (W < h) node_insert_at(nd[W], node_lower_bound(t, nd[W], ik), ik, is, t->kf);
-    else       grow_root(t, h, pool_take(pool), ik, is);
+    if (!new_root) node_insert_at(path[room_level], node_lower_bound(t, path[room_level], sep), sep, sep_slot, t->kf);
+    else           grow_root(t, height, pool_take(pool), sep, sep_slot);
 
-    for (unsigned u = 0; u < pool->used; u++) vl_unlock(&pool->n[u]->ctrl);
-    for (int u = top; u >= 0; u--) vl_unlock(&nd[u]->ctrl);
+    for (unsigned i = 0; i < pool->used; i++) vl_unlock(&pool->n[i]->ctrl);
+    for (int i = top; i >= 0; i--) vl_unlock(&path[i]->ctrl);
     return 1;
 }
 
 static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, uint64_t val, uint64_t *old)
 {
     if (!sp_key_valid(key)) return -1;
-    node_t  *nd[SP_MAX_HEIGHT];
-    uint64_t nv[SP_MAX_HEIGHT];
+    node_t  *path[SP_MAX_HEIGHT];
+    uint64_t versions[SP_MAX_HEIGHT];
     pool_t   pool;
     pool.count = pool.used = 0;
 
     /* through the hint: everything an in-leaf write needs is the leaf itself */
-    hint_obs_t o;
+    hint_obs_t obs;
     uint64_t   v = 0;
-    node_t    *leaf = land(t, key, &v, &o);
+    node_t    *leaf = land(t, key, &v, &obs);
     int        r;
     if (leaf) {
         r = leaf_put(t->kf, leaf, v, key, val, old);
         if (r >= 0) {
-            land_done(t, SP_OP_PUT, key, &o, leaf);
+            land_done(t, SP_OP_PUT, key, &obs, leaf);
             return r;
         }
-        if (r == LEAF_RETRY) land_failed(&o);             /* the leaf changed under us */
+        if (r == LEAF_RETRY) land_failed(&obs);           /* the leaf changed under us */
     }
 
     for (;;) {
-        unsigned h = descend(t, key, nd, nv);
-        r = leaf_put(t->kf, nd[0], nv[0], key, val, old);
+        unsigned height = descend(t, key, path, versions);
+        r = leaf_put(t->kf, path[0], versions[0], key, val, old);
         if (r >= 0) {
-            land_done(t, SP_OP_PUT, key, &o, nd[0]);      /* tells the model where the key really lives */
+            land_done(t, SP_OP_PUT, key, &obs, path[0]);  /* tells the model where the key really lives */
             break;
         }
-        if (r == LEAF_FULL && put_split(t, key, val, nd, nv, h, &pool)) {
-            land_done(t, SP_OP_PUT, key, &o, NULL);       /* the model learns of splits through on_split */
+        if (r == LEAF_FULL && put_split(t, key, val, path, versions, height, &pool)) {
+            land_done(t, SP_OP_PUT, key, &obs, NULL);     /* the model learns of splits through on_split */
             r = 1;
             break;
         }

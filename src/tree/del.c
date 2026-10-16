@@ -5,63 +5,69 @@
 #include "tree/walk.h"
 
 /*
- * Delete the only entry of leaf nd[0] and unlink the leaf. nd[1] is its parent.
+ * Delete the only entry of leaf path[0] and unlink the leaf; path[1] is its parent.
  * Returns 1 done, 0 not applicable (no left sibling under this parent: use the
  * plain path), -1 something changed (retry from the descent).
+ *
+ *     parent    [ ... | sep(left) | sep(dead) | ... ]       the separator for dead goes
+ *                        |             |
+ *     leaves    ... -> [ left ] ---> [ dead ] ---> [ succ ]
+ *                after: [ left .................. ] ---> [ succ ]   left takes dead's range (hi, next)
+ *
+ * Only a leaf with a left sibling under the SAME parent is unlinked, so separators above the leaf level
+ * stay exact (tree.h). The three nodes are locked with the versions they were read under, all or nothing.
  */
-static int leaf_unlink(sp_t *t, node_t **nd, uint64_t *nv, uint64_t *old)
+static int leaf_unlink(sp_t *t, node_t **path, uint64_t *versions, uint64_t *old)
 {
-    node_t  *N = nd[0], *P = nd[1];
-    sp_key_t nlo = sp_key_rd(N->lo);
-    if (!vl_valid(&N->ctrl, nv[0])) return -1;          /* nlo is N's (its bytes may be read below) */
-    uint32_t idx = node_route_opt(P, nv[1], nlo);       /* P's entry for N, if P is still current */
-    if (idx == SP_RESTART) return -1;
-    if (idx == 0) return 0;
-    SP_TOUCH(&node_kids(P)[idx - 1], 2 * sizeof(slot_t));
-    node_t *L  = SP_RD(node_kids(P)[idx - 1].kid);
-    node_t *Nk = SP_RD(node_kids(P)[idx].kid);
-    if (!vl_valid(&P->ctrl, nv[1]) || Nk != N) return -1;   /* L is a real node from here on */
-    uint64_t lv = vl_load(&L->ctrl);
-    if (lv & VL_WRITER) {
-        vl_wait(&L->ctrl);
+    node_t  *dead = path[0], *parent = path[1];
+    sp_key_t dead_lo = sp_key_rd(dead->lo);
+    if (!vl_valid(&dead->ctrl, versions[0])) return -1;     /* dead_lo is dead's (its bytes may be read below) */
+    uint32_t pos = node_route_opt(parent, versions[1], dead_lo);   /* the parent's entry for dead, if still current */
+    if (pos == SP_RESTART) return -1;
+    if (pos == 0) return 0;                                 /* the parent's first child: it stays */
+    SP_TOUCH(&node_kids(parent)[pos - 1], 2 * sizeof(slot_t));
+    node_t *left   = SP_RD(node_kids(parent)[pos - 1].kid);
+    node_t *routed = SP_RD(node_kids(parent)[pos].kid);
+    if (!vl_valid(&parent->ctrl, versions[1]) || routed != dead) return -1;   /* left is a real node from here on */
+    uint64_t left_version = vl_load(&left->ctrl);
+    if (left_version & VL_WRITER) {
+        vl_wait(&left->ctrl);
         return -1;
     }
 
-    /* P unchanged since nv[1] and L unchanged since lv: L is still N's left sibling under P */
-    vlock_t *lk[3] = {&N->ctrl, &L->ctrl, &P->ctrl};
-    uint64_t vs[3] = {nv[0], lv, nv[1]};
-    int i = 0;
-    while (i < 3 && vl_upgrade(lk[i], vs[i])) i++;
-    if (i < 3) {
-        for (int u = 0; u < i; u++) vl_abort(lk[u], vs[u]);
-        vl_wait(lk[i]);
+    /* the parent unchanged since versions[1] and left unchanged since left_version: left is still dead's left sibling */
+    vlock_t *locks[3] = {&dead->ctrl, &left->ctrl, &parent->ctrl};
+    uint64_t seen[3]  = {versions[0], left_version, versions[1]};
+    int locked = 0;
+    while (locked < 3 && vl_upgrade(locks[locked], seen[locked])) locked++;
+    if (locked < 3) {
+        for (int i = 0; i < locked; i++) vl_abort(locks[i], seen[i]);
+        vl_wait(locks[locked]);
         return -1;
     }
-    SP_ASSERT(L->next == N && sp_key_eq(L->hi, N->lo) && N->num == 1);
-    SP_ASSERT(sp_key_eq(node_ikeys(P)[idx], N->lo) && node_kids(P)[idx].kid == N);
+    SP_ASSERT(left->next == dead && sp_key_eq(left->hi, dead->lo) && dead->num == 1);
+    SP_ASSERT(sp_key_eq(node_ikeys(parent)[pos], dead->lo) && node_kids(parent)[pos].kid == dead);
 
-    /* keys (tree/keys.h): P's separator for N and L's old hi go; N's hi moves to L */
-    sp_key_t old_hi = L->hi, nhi = N->hi;
-    if (old) *old = node_vals(N, t->kf)[0].val;
-    node_remove_at(N, 0, t->kf);
-    key_retire(node_ikeys(P)[idx]);
-    node_remove_at(P, idx, t->kf);
-    sp_key_wr(L->hi, nhi);
-    if (t->kf) {                            /* L's range widened: its prefix can only shrink (node.h) */
-        unsigned p = (unsigned)sp_key_cpl(L->lo, nhi);
-        if (p < L->pfx) node_leaf_heads_widen(L, p);
+    /* keys (tree/keys.h): the parent's separator for dead and left's old hi go; dead's hi moves to left */
+    sp_key_t left_old_hi = left->hi, dead_hi = dead->hi;
+    if (old) *old = node_vals(dead, t->kf)[0].val;
+    node_remove_at(dead, 0, t->kf);
+    key_retire(node_ikeys(parent)[pos]);
+    node_remove_at(parent, pos, t->kf);
+    sp_key_wr(left->hi, dead_hi);
+    if (t->kf) {                            /* left's range widened: its prefix can only shrink (node.h) */
+        unsigned common = (unsigned)sp_key_cpl(left->lo, dead_hi);
+        if (common < left->pfx) node_leaf_heads_widen(left, common);
     }
-    sp_key_wr(N->hi, SP_KEY_MAX);           /* no longer N's to free */
-    key_retire(old_hi);
-    SP_WR_REL(L->next, N->next);
-    SP_WR(N->level, SP_LEVEL_DEAD);
-    hint_unlink_t ev = {.dead = N, .left = L, .succ = N->next, .dead_lo = N->lo, .dead_hi = nhi};
+    sp_key_wr(dead->hi, SP_KEY_MAX);        /* no longer dead's to free */
+    key_retire(left_old_hi);
+    SP_WR_REL(left->next, dead->next);
+    SP_WR(dead->level, SP_LEVEL_DEAD);
+    hint_unlink_t ev = {.dead = dead, .left = left, .succ = dead->next, .dead_lo = dead->lo, .dead_hi = dead_hi};
     hint_on_unlink(&t->hint, &ev);
     __atomic_fetch_add(&t->unlinked, 1, __ATOMIC_RELAXED);
-    vl_unlock(lk[0]);
-    vl_unlock(lk[1]);
-    vl_unlock(lk[2]);
-    node_retire(N);                         /* after the unlock: its version has moved on before it can be reused */
+    for (int i = 0; i < 3; i++) vl_unlock(locks[i]);
+    node_retire(dead);                      /* after the unlock: its version has moved on before it can be reused */
     return 1;
 }
 
@@ -92,33 +98,33 @@ static int leaf_del(sp_t *t, node_t *leaf, uint64_t v, sp_key_t key, uint64_t *o
 static int del_impl(sp_t *t, sp_key_t key, uint64_t *old)
 {
     if (!sp_key_valid(key)) return -1;
-    node_t  *nd[SP_MAX_HEIGHT];
-    uint64_t nv[SP_MAX_HEIGHT];
+    node_t  *path[SP_MAX_HEIGHT];
+    uint64_t versions[SP_MAX_HEIGHT];
 
     /* through the hint: an absent key, or a delete that leaves the leaf non-empty, needs only the leaf */
-    hint_obs_t o;
+    hint_obs_t obs;
     uint64_t   v = 0;
-    node_t    *leaf = land(t, key, &v, &o);
+    node_t    *leaf = land(t, key, &v, &obs);
     if (leaf) {
         int r = leaf_del(t, leaf, v, key, old, 0);    /* the last key: the descent below, which may unlink the leaf */
         if (r >= 0) {
-            land_done(t, SP_OP_DEL, key, &o, leaf);
+            land_done(t, SP_OP_DEL, key, &obs, leaf);
             return r;
         }
-        land_failed(&o);
+        land_failed(&obs);
     }
 
     for (;;) {
-        unsigned h = descend(t, key, nd, nv);
-        leaf = nd[0];
-        int r = leaf_del(t, leaf, nv[0], key, old, h == 1);
+        unsigned height = descend(t, key, path, versions);
+        leaf = path[0];
+        int r = leaf_del(t, leaf, versions[0], key, old, height == 1);
         if (r == LEAF_LAST) {                           /* unlink the leaf, if it has a left sibling under its parent */
-            r = leaf_unlink(t, nd, nv, old);
+            r = leaf_unlink(t, path, versions, old);
             if (r > 0)       leaf = NULL;               /* the model learns of unlinks through on_unlink */
-            else if (r == 0) r = leaf_del(t, leaf, nv[0], key, old, 1);   /* it has none: it stays, empty */
+            else if (r == 0) r = leaf_del(t, leaf, versions[0], key, old, 1);   /* it has none: it stays, empty */
         }
         if (r < 0) continue;
-        land_done(t, SP_OP_DEL, key, &o, leaf);
+        land_done(t, SP_OP_DEL, key, &obs, leaf);
         return r;
     }
 }

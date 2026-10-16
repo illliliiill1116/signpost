@@ -26,19 +26,19 @@ static inline __attribute__((always_inline)) int leaf_get(const sp_kfn_t *kf, no
 static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, uint64_t *val)
 {
     if (!sp_key_valid(key)) return 0;
-    node_t  *nd[SP_MAX_HEIGHT];
-    uint64_t nv[SP_MAX_HEIGHT];
-    hint_obs_t o;
+    node_t  *path[SP_MAX_HEIGHT];
+    uint64_t versions[SP_MAX_HEIGHT];
+    hint_obs_t obs;
     uint64_t v = 0, x = 0;
-    node_t  *leaf = land(t, key, &v, &o);
+    node_t  *leaf = land(t, key, &v, &obs);
     int      r = leaf ? leaf_get(t->kf, leaf, v, key, &x) : LEAF_RETRY;
-    if (leaf && r < 0) land_failed(&o);
+    if (leaf && r < 0) land_failed(&obs);
     while (r < 0) {
-        descend(t, key, nd, nv);
-        leaf = nd[0];
-        r = leaf_get(t->kf, leaf, nv[0], key, &x);
+        descend(t, key, path, versions);
+        leaf = path[0];
+        r = leaf_get(t->kf, leaf, versions[0], key, &x);
     }
-    land_done(t, SP_OP_GET, key, &o, leaf);
+    land_done(t, SP_OP_GET, key, &obs, leaf);
     if (r && val) *val = x;
     return r;
 }

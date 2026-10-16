@@ -93,19 +93,19 @@ static inline int sp_key_ptr_ok(const void *p) { return ((uintptr_t)p >> 55) == 
 /* the bytes after the heads (both keys longer than 8, equal heads): out of line, so the hot paths stay small */
 static __attribute__((noinline, cold)) int sp_key_cmp_rest_(sp_key_t a, sp_key_t b)
 {
-    size_t la = sp_key_len(a), lb = sp_key_len(b), m = (la < lb ? la : lb) - 8;
-    int    c  = memcmp(sp_key_ptr(a) + 8, sp_key_ptr(b) + 8, m);
-    if (c) return c < 0 ? -1 : 1;
-    return la < lb ? -1 : la > lb;
+    size_t len_a = sp_key_len(a), len_b = sp_key_len(b), rest = (len_a < len_b ? len_a : len_b) - 8;
+    int    cmp   = memcmp(sp_key_ptr(a) + 8, sp_key_ptr(b) + 8, rest);
+    if (cmp) return cmp < 0 ? -1 : 1;
+    return len_a < len_b ? -1 : len_a > len_b;
 }
 
 /* the order when the heads are equal */
 static inline int sp_key_cmp_tie_(sp_key_t a, sp_key_t b)
 {
     if (__builtin_expect(((a.pl | b.pl) & SP_KEY_PINF_) != 0, 0)) return sp_key_pinf(a) - sp_key_pinf(b);
-    size_t la = sp_key_len(a), lb = sp_key_len(b);
-    if (__builtin_expect(la > 8 && lb > 8, 0)) return sp_key_cmp_rest_(a, b);
-    return la < lb ? -1 : la > lb;               /* equal heads: the shorter is a prefix of the longer */
+    size_t len_a = sp_key_len(a), len_b = sp_key_len(b);
+    if (__builtin_expect(len_a > 8 && len_b > 8, 0)) return sp_key_cmp_rest_(a, b);
+    return len_a < len_b ? -1 : len_a > len_b;   /* equal heads: the shorter is a prefix of the longer */
 }
 
 /* comparing a and b reads key bytes (equal heads, both longer than 8): only after the node is validated */
@@ -150,11 +150,11 @@ static inline size_t sp_key_bytes(sp_key_t k, size_t off, void *buf, size_t n)
 /* the hash of the bytes after the head (keys longer than 8): out of line */
 static __attribute__((noinline, cold)) uint64_t sp_key_hash_rest_(sp_key_t k, uint64_t x)
 {
-    const uint8_t *p   = sp_key_ptr(k);
-    size_t         len = sp_key_len(k);
-    for (size_t o = 8; o < len; o += 8) {
-        size_t n = len - o;
-        x = (x ^ sp_load_be_(p + o, n < 8 ? n : 8)) * 0x9E3779B97F4A7C15ull;
+    const uint8_t *bytes = sp_key_ptr(k);
+    size_t         len   = sp_key_len(k);
+    for (size_t off = 8; off < len; off += 8) {        /* 8 bytes at a time, mixed by the golden-ratio multiply */
+        size_t n = len - off;
+        x = (x ^ sp_load_be_(bytes + off, n < 8 ? n : 8)) * 0x9E3779B97F4A7C15ull;
     }
     return x ^ len;
 }
@@ -168,23 +168,23 @@ static inline uint64_t sp_key_hash(sp_key_t k)
 
 static inline size_t sp_key_cpl(sp_key_t a, sp_key_t b)
 {
-    size_t la = sp_key_len(a), lb = sp_key_len(b), m = la < lb ? la : lb;
-    uint64_t x = a.h ^ b.h;
-    if (x) {
-        size_t c = (size_t)__builtin_clzll(x) / 8;
-        return c < m ? c : m;
+    size_t len_a = sp_key_len(a), len_b = sp_key_len(b), shorter = len_a < len_b ? len_a : len_b;
+    uint64_t diff = a.h ^ b.h;
+    if (diff) {                                  /* the first differing byte is in the heads */
+        size_t common = (size_t)__builtin_clzll(diff) / 8;   /* leading zero bytes of the xor: bytes that agree */
+        return common < shorter ? common : shorter;
     }
-    if (m <= 8) return m;
-    const uint8_t *pa = sp_key_ptr(a), *pb = sp_key_ptr(b);
+    if (shorter <= 8) return shorter;
+    const uint8_t *bytes_a = sp_key_ptr(a), *bytes_b = sp_key_ptr(b);
     size_t i = 8;
-    while (i < m && pa[i] == pb[i]) i++;
+    while (i < shorter && bytes_a[i] == bytes_b[i]) i++;
     return i;
 }
 
 static inline sp_key_t sp_key_prefix(sp_key_t k, size_t n)
 {
-    uint64_t h = n >= 8 ? k.h : n ? k.h & (~(uint64_t)0 << (64 - 8 * n)) : 0;
-    return (sp_key_t){h, (n > 8 ? k.pl & SP_KEY_PTR_ : 0) | (uint64_t)n << 56};
+    uint64_t head = n >= 8 ? k.h : n ? k.h & (~(uint64_t)0 << (64 - 8 * n)) : 0;   /* the head's first n bytes */
+    return (sp_key_t){head, (n > 8 ? k.pl & SP_KEY_PTR_ : 0) | (uint64_t)n << 56};
 }
 
 #define sp_key_rd(f) ((sp_key_t){__atomic_load_n(&(f).h, __ATOMIC_RELAXED), __atomic_load_n(&(f).pl, __ATOMIC_RELAXED)})

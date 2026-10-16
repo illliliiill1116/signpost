@@ -11,26 +11,30 @@
  * `next` hand-over-hand (the next version is loaded before the current leaf is
  * validated); when anything looks off it falls back to a fresh descent to `cur`.
  * Compiled once for each kind of tree (kf NULL: 8-byte keys), so the leaf layout is a constant.
+ *
+ *     leaves    [ a  b  c ] ---next---> [ d  e ] ---next---> [ f  g  h ]
+ *                   ^ cur                 copied whole        up to max
+ *               copy from cur on, validate, then cur = hi: the next leaf must start exactly there
  */
 static inline __attribute__((always_inline)) size_t scan_impl(sp_t *t, const sp_kfn_t *kf, sp_key_t from, uint64_t *vals, uint64_t *keys, size_t max)
 {
-    node_t  *nd[SP_MAX_HEIGHT];
-    uint64_t nv[SP_MAX_HEIGHT];
+    node_t  *path[SP_MAX_HEIGHT];
+    uint64_t versions[SP_MAX_HEIGHT];
     node_t  *leaf = NULL;
     uint64_t v = 0;
-    size_t   n = 0;
+    size_t   got = 0;                           /* values copied so far */
     sp_key_t cur = from;                        /* a leaf's hi (its copy stays readable: EBR) or the caller's key */
     int      chained = 0;                       /* leaf came from a `next` pointer: its lo must equal cur */
     int      first = 1;                         /* only the first leaf may come from the hint */
 
-    while (n < max) {
+    while (got < max) {
         if (!leaf) {
-            hint_obs_t o;
-            leaf = first ? land(t, cur, &v, &o) : NULL;   /* the start leaf from the hint; if it fails validation below, descend */
+            hint_obs_t obs;
+            leaf = first ? land(t, cur, &v, &obs) : NULL;   /* the start leaf from the hint; if it fails validation below, descend */
             if (!leaf) {
-                descend(t, cur, nd, nv);
-                leaf = nd[0];
-                v = nv[0];
+                descend(t, cur, path, versions);
+                leaf = path[0];
+                v = versions[0];
             }
             first = 0;
             chained = 0;
@@ -41,36 +45,36 @@ static inline __attribute__((always_inline)) size_t scan_impl(sp_t *t, const sp_
             leaf = NULL;
             continue;
         }
-        size_t   cnt = num - pos;
-        if (cnt > max - n) cnt = max - n;
-        const slot_t *lv = node_vals(leaf, kf) + pos;      /* (out of the loop: each acquire load is a barrier) */
-        SP_TOUCH_PAR(lv, cnt * sizeof(slot_t));
-        for (size_t i = 0; i < cnt; i++) vals[n + i] = SP_RD_ACQ(lv[i].val);
+        size_t take = num - pos;
+        if (take > max - got) take = max - got;
+        const slot_t *leaf_vals = node_vals(leaf, kf) + pos;   /* (out of the loop: each acquire load is a barrier) */
+        SP_TOUCH_PAR(leaf_vals, take * sizeof(slot_t));
+        for (size_t i = 0; i < take; i++) vals[got + i] = SP_RD_ACQ(leaf_vals[i].val);
         if (keys) {                                       /* a tree of 8-byte keys: the heads are the keys */
-            SP_TOUCH_PAR(&node_heads(leaf)[pos], cnt * 8);
-            for (size_t i = 0; i < cnt; i++) keys[n + i] = SP_RD(node_heads(leaf)[pos + i]);
+            SP_TOUCH_PAR(&node_heads(leaf)[pos], take * 8);
+            for (size_t i = 0; i < take; i++) keys[got + i] = SP_RD(node_heads(leaf)[pos + i]);
         }
         sp_key_t hi   = sp_key_rd(leaf->hi);
         sp_key_t lo   = sp_key_rd(leaf->lo);
         node_t  *next = SP_RD_ACQ(leaf->next);
-        uint64_t next_v = next ? vl_load(&next->ctrl) : 0;
+        uint64_t next_version = next ? vl_load(&next->ctrl) : 0;
         if (!vl_valid(&leaf->ctrl, v) || (chained && !sp_key_eq(lo, cur))) {   /* validated first: lo's bytes are safe */
             leaf = NULL;                        /* torn, or not the leaf we meant: descend again */
             continue;
         }
-        n += cnt;
-        if (n == max || sp_key_pinf(hi)) break;
+        got += take;
+        if (got == max || sp_key_pinf(hi)) break;
         cur = hi;                               /* everything below hi has been seen */
-        if (!next || (next_v & VL_WRITER)) {
+        if (!next || (next_version & VL_WRITER)) {
             if (next) vl_wait(&next->ctrl);
             leaf = NULL;
             continue;
         }
         leaf = next;
-        v = next_v;
+        v = next_version;
         chained = 1;
     }
-    return n;
+    return got;
 }
 
 size_t sp_scan_key(sp_t *t, sp_key_t from, uint64_t *vals, uint64_t *keys, size_t max)
@@ -88,18 +92,18 @@ size_t sp_scan(sp_t *t, const void *from, size_t len, uint64_t *vals, size_t max
     return sp_scan_key(t, len ? sp_key_from_bytes(from, len) : SP_KEY_MIN, vals, NULL, max);
 }
 
-/* a tree of 8-byte keys: each entry's head is its key */
+/* a tree of 8-byte keys: each entry's head is its key; the scan goes in batches of 256 */
 size_t sp_scan_u64(sp_t *t, uint64_t from, sp_kv_t *out, size_t max)
 {
     uint64_t vals[256], keys[256];
-    size_t   n = 0;
+    size_t   filled = 0;                        /* pairs written to out */
     sp_key_t k = sp_key_from_u64(from);
-    while (n < max) {
-        size_t want = max - n < 256 ? max - n : 256, got = sp_scan_key(t, k, vals, keys, want);
-        for (size_t i = 0; i < got; i++) out[n + i] = (sp_kv_t){keys[i], vals[i]};
-        n += got;
-        if (got < want || keys[got - 1] == UINT64_MAX) break;
+    while (filled < max) {
+        size_t want = max - filled < 256 ? max - filled : 256, got = sp_scan_key(t, k, vals, keys, want);
+        for (size_t i = 0; i < got; i++) out[filled + i] = (sp_kv_t){keys[i], vals[i]};
+        filled += got;
+        if (got < want || keys[got - 1] == UINT64_MAX) break;   /* the end of the tree */
         k = sp_key_from_u64(keys[got - 1] + 1);
     }
-    return n;
+    return filled;
 }

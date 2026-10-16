@@ -105,11 +105,11 @@ static inline void node_hd_set(node_t *n, unsigned w, uint32_t i, uint64_t x)
     if (w == 8) SP_WR(((uint64_t *)h)[i], x);
     else        SP_WR(((uint32_t *)h)[i], (uint32_t)x);
 }
-/* run BODY with k: the heads of leaf n as an array of w-byte words (one loop per width, the loop as if typed) */
-#define NODE_HEADS_AS(n, w, BODY)                                                         \
-    do {                                                                                  \
-        if ((w) == 8) { uint64_t *k = (uint64_t *)node_heads_w((n), 8); BODY; }           \
-        else          { uint32_t *k = (uint32_t *)node_heads_w((n), 4); BODY; }           \
+/* run BODY with `heads`: the heads of leaf n as an array of w-byte words (one loop per width, the loop as if typed) */
+#define NODE_HEADS_AS(n, w, BODY)                                                             \
+    do {                                                                                      \
+        if ((w) == 8) { uint64_t *heads = (uint64_t *)node_heads_w((n), 8); BODY; }           \
+        else          { uint32_t *heads = (uint32_t *)node_heads_w((n), 4); BODY; }           \
     } while (0)
 
 static inline uint32_t node_leaf_cap(const sp_kfn_t *kf) { return kf ? (uint32_t)SP_CAP_REC : (uint32_t)SP_CAP; }

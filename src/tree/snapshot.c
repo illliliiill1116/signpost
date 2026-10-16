@@ -16,23 +16,23 @@ int sp_node_read(sp_t *t, node_t *n, hint_node_t *out)
         unsigned level = SP_RD(n->level);
         unsigned owner = SP_RD(n->owner);
         unsigned num   = level == 0 ? node_clamp_num(SP_RD(n->num), t->kf) : node_clamp_inum(SP_RD(n->num));
-        uint64_t fh = 0, lh = 0, fv = 0, lv = 0;
+        uint64_t first_head = 0, last_head = 0, first_val = 0, last_val = 0;
         if (num && level == 0 && !t->kf) {          /* 8-byte keys: the heads are the keys (else the records are) */
             SP_TOUCH(&node_heads(n)[0], 8);
             SP_TOUCH_PAR(&node_heads(n)[num - 1], 8);
-            fh = SP_RD(node_heads(n)[0]);
-            lh = SP_RD(node_heads(n)[num - 1]);
+            first_head = SP_RD(node_heads(n)[0]);
+            last_head = SP_RD(node_heads(n)[num - 1]);
         }
         if (num && level == 0) {
-            fv = SP_RD_ACQ(node_vals(n, t->kf)[0].val);
-            lv = SP_RD_ACQ(node_vals(n, t->kf)[num - 1].val);
+            first_val = SP_RD_ACQ(node_vals(n, t->kf)[0].val);
+            last_val = SP_RD_ACQ(node_vals(n, t->kf)[num - 1].val);
         }
         if (!vl_valid(&n->ctrl, v)) continue;
         if (owner != t->id || level >= SP_MAX_HEIGHT) return 0;   /* also SP_LEVEL_DEAD */
         sp_key_t first = SP_KEY_MIN, last = SP_KEY_MIN;
         if (num && level == 0) {                                    /* validated: the records may be read */
-            first = node_leaf_key(t->kf, fh, fv);
-            last  = node_leaf_key(t->kf, lh, lv);
+            first = node_leaf_key(t->kf, first_head, first_val);
+            last  = node_leaf_key(t->kf, last_head, last_val);
         }
         *out = (hint_node_t){.lo = lo, .hi = hi, .next = next, .level = level, .num = num, .first = first, .last = last};
         return 1;
@@ -72,10 +72,10 @@ size_t sp_node_kids(sp_t *t, node_t *n, hint_fence_t *out, size_t cap, hint_node
 
 node_t *sp_node_cover(sp_t *t, sp_key_t key, unsigned level)
 {
-    node_t  *nd[SP_MAX_HEIGHT];
-    uint64_t nv[SP_MAX_HEIGHT];
-    unsigned h = descend(t, key, nd, nv);
-    return level < h ? nd[level] : NULL;
+    node_t  *path[SP_MAX_HEIGHT];
+    uint64_t versions[SP_MAX_HEIGHT];
+    unsigned h = descend(t, key, path, versions);
+    return level < h ? path[level] : NULL;
 }
 
 void sp_leaf_snapshot(sp_t *t, hint_fence_t *out, size_t cap, hint_snap_t *snap)
@@ -94,13 +94,13 @@ void sp_leaf_snapshot(sp_t *t, hint_fence_t *out, size_t cap, hint_snap_t *snap)
             sp_key_t lo    = sp_key_rd(n->lo);
             uint32_t num   = node_clamp_num(SP_RD(n->num), t->kf);
             if (num && !t->kf) { SP_TOUCH(&node_heads(n)[0], 8); SP_TOUCH_PAR(&node_heads(n)[num - 1], 8); }
-            uint64_t fh = num && !t->kf ? SP_RD(node_heads(n)[0]) : 0, lh = num && !t->kf ? SP_RD(node_heads(n)[num - 1]) : 0;
-            uint64_t fv = num ? SP_RD_ACQ(node_vals(n, t->kf)[0].val) : 0, lv = num ? SP_RD_ACQ(node_vals(n, t->kf)[num - 1].val) : 0;
+            uint64_t first_head = num && !t->kf ? SP_RD(node_heads(n)[0]) : 0, last_head = num && !t->kf ? SP_RD(node_heads(n)[num - 1]) : 0;
+            uint64_t first_val = num ? SP_RD_ACQ(node_vals(n, t->kf)[0].val) : 0, last_val = num ? SP_RD_ACQ(node_vals(n, t->kf)[num - 1].val) : 0;
             unsigned level = SP_RD(n->level);
             node_t  *next  = SP_RD_ACQ(n->next);
             if (!vl_valid(&n->ctrl, v)) continue;                /* changed while reading: read it again */
-            sp_key_t first = num && level == 0 ? node_leaf_key(t->kf, fh, fv) : SP_KEY_MIN;   /* validated: records readable */
-            sp_key_t last  = num && level == 0 ? node_leaf_key(t->kf, lh, lv) : SP_KEY_MIN;
+            sp_key_t first = num && level == 0 ? node_leaf_key(t->kf, first_head, first_val) : SP_KEY_MIN;   /* validated: records readable */
+            sp_key_t last  = num && level == 0 ? node_leaf_key(t->kf, last_head, last_val) : SP_KEY_MIN;
 
             if (level != 0 || (snap->n && !sp_key_lt(out[snap->n - 1].lo, lo))) {
                 ok = 0;                                         /* walked onto a dead node, or out of order */
