@@ -84,8 +84,8 @@ Which W is right is for the measurements to say (gate below), not for this docum
 
 The value (8 bytes, the user's handle) is left as is. The fill factor is the other big lever, taken up
 later (2026-10-17) on its own: a full leaf first gives entries to a neighbour under the same parent
-(tree/put.c, leaf_shift), and random inserts leave leaves 83% full instead of 69%. YCSB 20M with
-key_of: 703 -> about 640 MB, load -12%, scans faster, gets unchanged.
+(tree/put.c, leaf_shift), and random inserts leave leaves 83% full instead of 69%. YCSB 100M with
+key_of: 3499 -> 3197 MB (the index about 1.9 -> 1.6 GB), load -14%, gets and scans unchanged.
 
 ## Trees of 8-byte keys
 
