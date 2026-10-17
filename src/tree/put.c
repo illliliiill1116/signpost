@@ -84,7 +84,7 @@ static inline sp_key_t leaf_separator(sp_t *t, node_t *n, uint32_t mid)
  */
 static inline void split_into(sp_t *t, node_t *n, node_t *sibling, uint32_t mid)
 {
-    sp_key_t sep = n->level ? node_ikeys(n)[mid] : leaf_separator(t, n, mid);
+    sp_key_t sep = n->level ? node_isep(n, mid) : leaf_separator(t, n, mid);
     node_init(sibling, n->level, key_own(sep), n->hi);
     SP_WR(sibling->owner, t->id);
     SP_WR(sibling->next, n->next);

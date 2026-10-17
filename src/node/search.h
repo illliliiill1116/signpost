@@ -25,34 +25,56 @@
 /* an optimistic search that had to stop: the node changed (or was never what it seemed) */
 #define SP_RESTART UINT32_MAX
 
-/* ---- exact searches (owner; may read key bytes) ---- */
-
 /*
- * The heads of a leaf about to be searched, at once: a binary search on a cold leaf then waits for
- * about one miss, not one per probe. Every other line: the adjacent-line prefetcher brings its pair, and a
- * prefetch of every line (or of the values the insert shifts as well) cost a hot leaf more than it saved.
+ * How many of the first `valid` words at p are < x, unsigned, the words `width` bytes wide (8 or 4,
+ * a constant at every call), reading `lines` whole 64-byte lines from p. Sorted words: the first one
+ * >= x. No branch depends on the words, so all the lines are loaded at once, and none is mispredicted
+ * (a binary search waits for one line per probe, and mispredicts about every other). Vector loads are
+ * plain loads, a benign race with the relaxed stores of a writer, as for the tags (tags.h): not under tsan.
+ *
+ *     words   | 03 | 09 | 0c | 41 | 52 | 77 | ... |        x = 0x41, valid = 6
+ *     < x       1    1    1    0    0    0            count = 3: words[3] is the first >= x
  */
-static inline void node_prefetch_heads(node_t *n, unsigned width, uint32_t num)
+static inline uint32_t node_count_lt_(const void *p, unsigned width, uint32_t valid, uint32_t lines, uint64_t x)
 {
-    const char *heads = (const char *)node_heads_w(n, width);
-    for (uint32_t off = 0; off < num * width; off += 128) __builtin_prefetch(heads + off);
+    const unsigned per_line = 64 / width;
+    uint32_t       count    = 0;
+#if defined(__AVX512F__) && !defined(__SANITIZE_THREAD__)
+    const __m512i xs = width == 8 ? _mm512_set1_epi64((long long)x) : _mm512_set1_epi32((int)(uint32_t)x);
+    for (uint32_t c = 0; c < lines; c++, valid = valid > per_line ? valid - per_line : 0) {
+        __m512i  line = _mm512_loadu_si512((const char *)p + 64 * c);
+        uint32_t in   = valid >= per_line ? (uint32_t)((1ull << per_line) - 1) : (1u << valid) - 1;   /* below `valid` */
+        uint32_t less = width == 8 ? _mm512_mask_cmplt_epu64_mask((__mmask8)in, line, xs)
+                                   : _mm512_mask_cmplt_epu32_mask((__mmask16)in, line, xs);
+        count += (uint32_t)__builtin_popcount(less);
+    }
+#elif SP_TAG_SIMD
+    /* AVX2 compares signed: flipping the top bit of both sides turns that into the unsigned order */
+    const __m256i flip = width == 8 ? _mm256_set1_epi64x((long long)0x8000000000000000ull) : _mm256_set1_epi32((int)0x80000000u);
+    const __m256i xs   = _mm256_xor_si256(width == 8 ? _mm256_set1_epi64x((long long)x) : _mm256_set1_epi32((int)(uint32_t)x), flip);
+    for (uint32_t c = 0; c < 2 * lines; c++, valid = valid > per_line / 2 ? valid - per_line / 2 : 0) {
+        __m256i  half = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)((const char *)p + 32 * c)), flip);
+        uint32_t less = width == 8 ? (uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(xs, half)))
+                                   : (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(xs, half)));
+        uint32_t in   = valid >= per_line / 2 ? (1u << per_line / 2) - 1 : (1u << valid) - 1;
+        count += (uint32_t)__builtin_popcount(less & in);
+    }
+#else
+    for (uint32_t i = 0; i < lines * per_line; i++) {
+        uint64_t word = width == 8 ? SP_RD(((const uint64_t *)p)[i]) : SP_RD(((const uint32_t *)p)[i]);
+        count += (i < valid) & (word < x);
+    }
+#endif
+    return count;
 }
 
-/*
- * First of a leaf's num heads that is >= key_head, its lines fetched at once first. (A branch-free search
- * was slower: on a cold leaf its loads wait on each other, where a predicted branch loads ahead.)
- */
+/* ---- exact searches (owner; may read key bytes) ---- */
+
+/* first of a leaf's num heads that is >= key_head (its heads are sorted: how many are below it) */
 static inline uint32_t node_heads_lb(node_t *n, unsigned width, uint32_t num, uint64_t key_head)
 {
-    uint32_t lo = 0, hi = num;
-    node_prefetch_heads(n, width, num);
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH((char *)node_heads_w(n, width) + mid * width, width);
-        if (node_hd(n, width, mid) < key_head) lo = mid + 1;
-        else                                   hi = mid;
-    }
-    return lo;
+    SP_TOUCH(node_heads_w(n, width), num * width);
+    return node_count_lt_(node_heads_w(n, width), width, num, (num * width + 63) / 64, key_head);
 }
 
 /*
@@ -104,29 +126,56 @@ static inline int node_leaf_holds(node_t *n, uint32_t pos, sp_key_t key, const s
            sp_key_eq(node_leaf_key(kf, key.h, node_vals(n, kf)[pos].val), key);
 }
 
-/* internal: index of the last separator <= key (keys[0] is the node's own lo, so a covered key has one) */
+/*
+ * Internal, num separators: how many have a head < key_head (they come first). Reads sum, then the one
+ * line of heads it picks; no branch depends on the data, so the loads of both go out together.
+ *
+ *     sum      | h0  h8  h16 h24 h32 |         lines = 5, key_head between h16 and h24
+ *     below      1   1   1   0   0             line = 3 - 1 = 2: every head before h16 is below the key
+ *     heads    | h16 h17 h18 h19 h20 h21 h22 h23 |
+ *     below      1   1   1   1   0   0   0   0      result = 8 * 2 + 4
+ *
+ * A torn node (an optimistic reader, num clamped) gives some count <= num, which the caller's validation discards.
+ */
+static inline uint32_t node_iheads_lt(node_t *n, uint32_t num, uint64_t key_head)
+{
+    const uint64_t *sum = node_isum(n), *heads = node_iheads(n);
+    uint32_t        lines = (num + SP_IBLK - 1) / SP_IBLK;
+    SP_TOUCH(sum, lines * sizeof *sum);
+    uint32_t below = node_count_lt_(sum, 8, lines, (SP_ISUM + 7) / 8, key_head);
+    if (below == 0) return 0;
+    uint32_t base = (below - 1) * SP_IBLK;
+    __builtin_prefetch(node_kids(n) + base);                /* the child is one of these 8: its lines with the heads' */
+    __builtin_prefetch(node_kids(n) + base + SP_IBLK - 1);
+    SP_TOUCH(heads + base, SP_IBLK * sizeof *heads);
+    return base + node_count_lt_(heads + base, 8, num - base, 1, key_head);
+}
+
+/* internal: index of the last separator <= key (separator 0 is the node's own lo, so a covered key has one) */
 static inline uint32_t node_route(node_t *n, sp_key_t key)
 {
-    const sp_key_t *seps = node_ikeys(n);
-    uint32_t lo = 0, hi = n->num;          /* first index with seps[i] > key */
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH(&seps[mid], sizeof *seps);
-        if (sp_key_le(seps[mid], key)) lo = mid + 1;
-        else                           hi = mid;
+    uint32_t lo = node_iheads_lt(n, n->num, key.h), hi = n->num;   /* first index with a separator > key */
+    if (lo < hi && node_iheads(n)[lo] == key.h) {           /* separators with the key's head: whole keys */
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            SP_TOUCH(node_iheads(n) + mid, sizeof(uint64_t));
+            if (sp_key_le(node_isep(n, mid), key)) lo = mid + 1;
+            else                                   hi = mid;
+        }
     }
     return lo ? lo - 1 : 0;
 }
 
-/* internal: first index with keys[i] >= key (where a separator goes) */
+/* internal: first index with a separator >= key (where a separator goes) */
 static inline uint32_t node_inner_lower_bound(node_t *n, sp_key_t key)
 {
-    const sp_key_t *seps = node_ikeys(n);
-    uint32_t lo = 0, hi = n->num;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        if (sp_key_lt(seps[mid], key)) lo = mid + 1;
-        else                           hi = mid;
+    uint32_t lo = node_iheads_lt(n, n->num, key.h), hi = n->num;
+    if (lo < hi && node_iheads(n)[lo] == key.h) {
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (sp_key_lt(node_isep(n, mid), key)) lo = mid + 1;
+            else                                   hi = mid;
+        }
     }
     return lo;
 }
@@ -245,24 +294,27 @@ static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, s
 }
 
 /*
- * Internal: index of the last separator <= key, or SP_RESTART. A separator whose head equals the key's
- * and that is longer than 8 bytes is compared byte by byte, after validating v.
+ * Internal: index of the last separator <= key, or SP_RESTART. The heads decide (node_iheads_lt) unless
+ * one equals the key's; then whole keys, by binary search from there, and a separator longer than 8
+ * bytes whose head equals the key's is compared byte by byte, after validating v.
  */
 static inline uint32_t node_route_opt(node_t *n, uint64_t v, sp_key_t key)
 {
-    sp_key_t *seps = node_ikeys(n);
-    uint32_t  lo = 0, hi = node_clamp_inum(SP_RD(n->num));
-    int       validated = 0;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH(&seps[mid], sizeof *seps);
-        sp_key_t sep = sp_key_rd(seps[mid]);
-        if (sp_key_cmp_needs_bytes(sep, key) && !validated) {   /* its bytes are read below: the pointer must be good */
-            if (!vl_valid(&n->ctrl, v)) return SP_RESTART;
-            validated = 1;
+    uint32_t num = node_clamp_inum(SP_RD(n->num));
+    uint32_t lo  = node_iheads_lt(n, num, key.h), hi = num;
+    if (lo < hi && SP_RD(node_iheads(n)[lo]) == key.h) {
+        int validated = 0;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            SP_TOUCH(node_iheads(n) + mid, sizeof(uint64_t));
+            sp_key_t sep = node_isep_rd(n, mid);
+            if (sp_key_cmp_needs_bytes(sep, key) && !validated) {   /* its bytes are read below: the pointer must be good */
+                if (!vl_valid(&n->ctrl, v)) return SP_RESTART;
+                validated = 1;
+            }
+            if (sp_key_le(sep, key)) lo = mid + 1;
+            else                     hi = mid;
         }
-        if (sp_key_le(sep, key)) lo = mid + 1;
-        else                     hi = mid;
     }
     return lo ? lo - 1 : 0;
 }

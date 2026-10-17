@@ -4,7 +4,15 @@
  * Memory layout (SP_NODE_SIZE bytes):
  *
  *     leaf:      [ header | tags[cap] (pad to 8) | heads[cap] (w bytes each) | vals[cap] ]
- *     internal:  [ header | keys[SP_ICAP] | kids[SP_ICAP] ]
+ *     internal:  [ header | sum[SP_ISUM] (pad to a line) | heads[SP_ICAP] | pls[SP_ICAP] | kids[SP_ICAP] ]
+ *
+ * An internal node keeps its separators as two arrays, the words of each sp_key_t apart (heads: the
+ * first 8 bytes, pls: length and pointer), so a search reads 8 bytes per separator, 8 to a line. sum[j]
+ * is heads[8j], the first head of each line: a search compares the key with sum, which shares the
+ * header's lines, then with the one line of heads that sum picks (search.h, node_route_opt).
+ *
+ *     sum      | h0  h8  h16 h24 ... |                           key's head between h16 and h24:
+ *     heads    | h0 .. h7 | h8 .. h15 | h16 .. h23 | h24 ...     only the line h16 .. h23 is read
  *
  * A leaf's head width w is the tree's: 8 bytes for a tree of 8-byte keys (its heads are its keys), and
  * SP_REC_W = 4 for a tree with key_of (docs/leaf.md P3: past the prefix, fewer bytes tell keys apart, and
@@ -37,12 +45,17 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
 #define SP_LW(kf)   ((kf) ? (unsigned)SP_REC_W : 8u)        /* the head width of a tree, from its kf */
 #define SP_CAP      SP_LEAF_CAP(8)                         /* a leaf of 8-byte keys */
 #define SP_CAP_REC  SP_LEAF_CAP(SP_REC_W)                  /* a leaf of a tree with key_of */
-#define SP_ICAP     ((SP_NODE_SIZE - SP_HDR) / (sizeof(sp_key_t) + sizeof(slot_t)))
+/* internal: sum first (at most SP_ISUM words), the heads from the next line, then the pls and the kids */
+#define SP_IBLK     8                                      /* heads per line: one sum entry each */
+#define SP_ISUM     (((SP_NODE_SIZE - SP_HDR) / (2 * sizeof(uint64_t) + sizeof(slot_t)) + SP_IBLK - 1) / SP_IBLK)
+#define SP_IHEADS_OFF (((SP_HDR + SP_ISUM * sizeof(uint64_t) + 63) & ~(size_t)63) - SP_HDR)   /* from body */
+#define SP_ICAP     ((SP_NODE_SIZE - SP_HDR - SP_IHEADS_OFF) / (2 * sizeof(uint64_t) + sizeof(slot_t)))
+#define SP_IPLS_OFF (SP_IHEADS_OFF + SP_ICAP * sizeof(uint64_t))
 #define SP_MIN_(a, b) ((a) < (b) ? (a) : (b))
 #define SP_MAX_(a, b) ((a) > (b) ? (a) : (b))
 #define SP_CAP_MAX  SP_MAX_(SP_CAP, SP_CAP_REC)                    /* the most entries a leaf can hold */
 #define SP_MINCAP   SP_MIN_(SP_MIN_(SP_CAP, SP_CAP_REC), SP_ICAP)  /* the fewest any node can */
-#define SP_KIDS_OFF  (SP_ICAP * sizeof(sp_key_t))                           /* internal, from body */
+#define SP_KIDS_OFF  (SP_IPLS_OFF + SP_ICAP * sizeof(uint64_t))              /* internal, from body */
 
 /*
  * Upper bound on tree height, derived, never configured.
@@ -65,6 +78,8 @@ _Static_assert(sizeof(node_t) == SP_HDR, "body must be the last member");
 _Static_assert(SP_HDR + SP_LEAF_VALS_OFF(8) + SP_CAP * sizeof(slot_t) <= SP_NODE_SIZE, "leaf entries overflow the node");
 _Static_assert(SP_HDR + SP_LEAF_VALS_OFF(SP_REC_W) + SP_CAP_REC * sizeof(slot_t) <= SP_NODE_SIZE, "leaf entries overflow the node");
 _Static_assert(SP_HDR + SP_KIDS_OFF + SP_ICAP * sizeof(slot_t) <= SP_NODE_SIZE, "internal entries overflow the node");
+_Static_assert(SP_ISUM * SP_IBLK >= SP_ICAP, "internal: a sum entry for every line of heads");
+_Static_assert(SP_IBLK == 8, "internal: a search compares one line of heads, 8 words, at once (search.h)");
 _Static_assert(SP_MINCAP >= 8, "SP_NODE_SIZE too small: splits need room");
 _Static_assert(SP_CAP_MAX < ((uint32_t)1 << 16), "node.num / positions assume < 64K entries");
 _Static_assert(SP_MAX_HEIGHT >= 2 && SP_MAX_HEIGHT <= 16, "SP_MAX_HEIGHT out of range");
@@ -85,7 +100,10 @@ _Static_assert(SP_MAX_HEIGHT >= 2 && SP_MAX_HEIGHT <= 16, "SP_MAX_HEIGHT out of 
 static inline uint64_t *node_tags(node_t *n, unsigned w) { (void)w; return n->body; }
 static inline void     *node_heads_w(node_t *n, unsigned w) { return (char *)n->body + SP_LEAF_HEADS_OFF(w); }
 static inline uint64_t *node_heads(node_t *n) { return node_heads_w(n, 8); }   /* a leaf of 8-byte keys */
-static inline sp_key_t *node_ikeys(node_t *n) { return (sp_key_t *)n->body; }
+/* internal: sum[j] = heads[SP_IBLK * j]; separator i is {heads[i], pls[i]} */
+static inline uint64_t *node_isum(node_t *n)   { return n->body; }
+static inline uint64_t *node_iheads(node_t *n) { return (uint64_t *)((char *)n->body + SP_IHEADS_OFF); }
+static inline uint64_t *node_ipls(node_t *n)   { return (uint64_t *)((char *)n->body + SP_IPLS_OFF); }
 /* a leaf's values (w-byte heads; the tree's kf), an internal node's children, or whichever n has */
 static inline slot_t   *node_vals_w(node_t *n, unsigned w) { return (slot_t *)((char *)n->body + SP_LEAF_VALS_OFF(w)); }
 static inline slot_t   *node_vals(node_t *n, const sp_kfn_t *kf) { return node_vals_w(n, SP_LW(kf)); }
@@ -111,6 +129,15 @@ static inline void node_hd_set(node_t *n, unsigned w, uint32_t i, uint64_t x)
         if ((w) == 8) { uint64_t *heads = (uint64_t *)node_heads_w((n), 8); BODY; }           \
         else          { uint32_t *heads = (uint32_t *)node_heads_w((n), 4); BODY; }           \
     } while (0)
+
+/* separator i of an internal node: a plain read (its owner), a relaxed one (lock-free readers: validate after), a store */
+static inline sp_key_t node_isep(node_t *n, uint32_t i) { return (sp_key_t){node_iheads(n)[i], node_ipls(n)[i]}; }
+static inline sp_key_t node_isep_rd(node_t *n, uint32_t i) { return (sp_key_t){SP_RD(node_iheads(n)[i]), SP_RD(node_ipls(n)[i])}; }
+static inline void     node_isep_wr(node_t *n, uint32_t i, sp_key_t k)
+{
+    SP_WR(node_iheads(n)[i], k.h);
+    SP_WR(node_ipls(n)[i], k.pl);
+}
 
 static inline uint32_t node_leaf_cap(const sp_kfn_t *kf) { return kf ? (uint32_t)SP_CAP_REC : (uint32_t)SP_CAP; }
 static inline int       node_is_leaf(const node_t *n) { return n->level == 0; }
