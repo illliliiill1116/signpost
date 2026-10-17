@@ -94,9 +94,9 @@ static inline void split_into(sp_t *t, node_t *n, node_t *sibling, uint32_t mid)
         unsigned pfx = n->pfx;
         unsigned left_common  = (unsigned)sp_key_cpl(n->lo, n->hi);
         unsigned right_common = (unsigned)sp_key_cpl(sibling->lo, sibling->hi);
-        if (right_common >= pfx + SP_PFX_STEP) node_leaf_heads_at(sibling, t->kf, right_common);   /* worth new heads */
-        else                                   SP_WR(sibling->pfx, (uint16_t)pfx);
-        if (left_common >= pfx + SP_PFX_STEP)  node_leaf_heads_at(n, t->kf, left_common);
+        SP_WR(sibling->pfx, (uint16_t)pfx);                                  /* the heads it was given */
+        if (node_leaf_wants_heads(sibling, right_common)) node_leaf_heads_at(sibling, t->kf, right_common);
+        if (node_leaf_wants_heads(n, left_common))        node_leaf_heads_at(n, t->kf, left_common);
     }
     SP_WR_REL(n->next, sibling);      /* the sibling is fully built; a reader finding it sees it locked */
 }
@@ -323,11 +323,11 @@ static int leaf_shift(sp_t *t, node_t **path, uint64_t *versions)
             hint_shift_t ev = {.leaf = leaf, .left = nb, .old_lo = old_lo, .new_lo = leaf->lo};
             hint_on_shift(&t->hint, &ev);
         }
-        if (t->kf) {                        /* as after a split: new heads where the fences now share much more */
+        if (t->kf) {                        /* as after a split: new heads where the old ones tie and the fences share more */
             for (int i = 0; i < 2; i++) {
                 node_t  *n      = i ? nb : leaf;
                 unsigned common = (unsigned)sp_key_cpl(n->lo, n->hi);
-                if (common >= (unsigned)n->pfx + SP_PFX_STEP) node_leaf_heads_at(n, t->kf, common);
+                if (node_leaf_wants_heads(n, common)) node_leaf_heads_at(n, t->kf, common);
             }
         }
         __atomic_fetch_add(&t->shifted, 1, __ATOMIC_RELAXED);

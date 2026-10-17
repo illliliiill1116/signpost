@@ -123,7 +123,15 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
   level. A first version kept `pfx` equal to the fences' common prefix and took the heads again at every
   split where it grew: random keys grow it by a byte at nearly every split, which cost 4-7% of load at
   128 B for no better heads. So `pfx` is at most the common prefix, and a split takes the heads again only
-  once the fences share `SP_PFX_STEP` (4) bytes more than `pfx` (node.h).
+  once the fences share more than `pfx` and more than one neighbour in 8 of the leaf's heads are equal
+  (`node_leaf_wants_heads`, node/mutate.h). Until 2026-10-18 the rule was a step instead (fences sharing
+  4 bytes more than `pfx`, half of an 8-byte head): with 4-byte heads it left SOSD books at `pfx` 0 in
+  every leaf, its fences sharing 3 bytes, with 96% of neighbouring heads equal and every insert's search
+  on the records. The rule on ties, `zloc+key` at 100M (`eval/out/sosd-100M.tsv`): books load 1.38 ->
+  2.61, A16 37 -> 46, E1 1.57 -> 2.79, E16 15 -> 23; osm load 1.46 -> 2.41, E16 17 -> 22; gets level or
+  better; YCSB level (the same prefixes: its heads never tie). New heads on any equal pair instead cost
+  random strings 3-5% of load (`str` 10M, `rand` 64 / 128, `mixed` 32: birthday ties that a set of new
+  heads does not pay for); at one in 8 they are level.
 - **3c. P3, narrower heads.** Gate: node memory down by about the table above, and throughput on `rand`,
   `mixed`, `prefix` within noise or better, at each length. If no W passes, heads stay 8 bytes and phase 3
   still keeps 3a and 3b.

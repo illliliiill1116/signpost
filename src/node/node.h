@@ -24,9 +24,10 @@
  * fences, which every key in [lo, hi) shares (docs/leaf.md P2). The whole key is the record's, read
  * through the tree's key_of (sp_kfn_t below) when two heads are equal. A tree without key_of holds 8-byte
  * keys, whose head is the key: its leaves keep pfx 0. A split narrows a leaf, so its fences may come to
- * share more; once they share SP_PFX_STEP bytes more than pfx (half a head that says nothing), the heads
- * are taken again from the records (node_leaf_heads_at). An unlink widens a leaf; if its fences now share
- * fewer than pfx bytes, the prefix bytes go back in front of the heads (node_leaf_heads_widen).
+ * share more; once they do and two of its heads are equal (the heads no longer tell its keys apart), the
+ * heads are taken again from the records (node_leaf_wants_heads, node_leaf_heads_at). An unlink widens a
+ * leaf; if its fences now share fewer than pfx bytes, the prefix bytes go back in front of the heads
+ * (node_leaf_heads_widen).
  *
  * Values are stored with release and read with acquire wherever their record may be read (key_of, or
  * the caller of get / scan): a record must be complete before its value can be seen.

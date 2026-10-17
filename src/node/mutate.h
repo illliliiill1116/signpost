@@ -169,8 +169,23 @@ static inline void node_leaf_set(node_t *n, unsigned width, const uint64_t *head
 
 /* ---- a leaf's prefix length (node.h) ---- */
 
-/* a split takes a leaf's heads again from the records once its fences share this many more bytes than pfx */
-#define SP_PFX_STEP 4
+/*
+ * Whether a leaf whose fences now share `common` bytes takes its heads again from the records: only if
+ * that moves its prefix on (common > pfx) and its heads have stopped telling its keys apart: more than
+ * one neighbour in 8 equal. New heads read every record of the leaf once; a few equal heads (random keys
+ * meet some) cost an insert a record read now and then, so they are not worth it, where heads that are
+ * mostly equal send every insert's search to the records. Heads that still differ are left alone, however
+ * much more the fences share; and every new set of heads raises pfx, so a leaf and the leaves split from
+ * it take theirs at most a key length's times. Leaf, locked or private; no record is read.
+ */
+static inline int node_leaf_wants_heads(node_t *n, unsigned common)
+{
+    const unsigned width = SP_REC_W;
+    if (common <= n->pfx) return 0;
+    uint32_t equal = 0;
+    for (uint32_t i = 1; i < n->num; i++) equal += node_hd(n, width, i) == node_hd(n, width, i - 1);
+    return equal * 8 > n->num;
+}
 
 /* leaf of a tree with key_of, locked or private: its prefix length becomes p (larger), heads taken from the records */
 static inline void node_leaf_heads_at(node_t *n, const sp_kfn_t *kf, unsigned p)
