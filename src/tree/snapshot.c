@@ -57,11 +57,10 @@ size_t sp_node_kids(sp_t *t, node_t *n, hint_fence_t *out, size_t cap, hint_node
             return 0;
         }
         size_t k = num < cap ? num : cap;
-        SP_TOUCH(node_iheads(n), k * sizeof(uint64_t));
-        SP_TOUCH_PAR(node_ipls(n), k * sizeof(uint64_t));
+        SP_TOUCH(node_ikeys(n), k * sizeof(sp_key_t));
         SP_TOUCH_PAR(node_kids(n), k * sizeof(slot_t));
         for (size_t i = 0; i < k; i++) {
-            out[i].lo   = node_isep_rd(n, i);
+            out[i].lo   = sp_key_rd(node_ikeys(n)[i]);
             out[i].leaf = SP_RD(node_kids(n)[i].kid);
         }
         if (!vl_valid(&n->ctrl, v)) continue;

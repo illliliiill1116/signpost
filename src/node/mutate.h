@@ -20,10 +20,9 @@ static inline void node_shift_right(node_t *n, unsigned width, uint32_t pos, uin
             SP_WR_REL(slots[i].val, slots[i - 1].val);
         });
     } else {
-        uint64_t *heads = node_iheads(n), *pls = node_ipls(n);
+        sp_key_t *seps = node_ikeys(n);
         for (uint32_t i = num; i > pos; i--) {
-            SP_WR(heads[i], heads[i - 1]);
-            SP_WR(pls[i], pls[i - 1]);
+            sp_key_wr(seps[i], seps[i - 1]);
             SP_WR_REL(slots[i].val, slots[i - 1].val);
         }
     }
@@ -45,24 +44,12 @@ static inline void node_shift_left(node_t *n, unsigned width, uint32_t pos, uint
             SP_WR_REL(slots[i].val, slots[i + 1].val);
         });
     } else {
-        uint64_t *heads = node_iheads(n), *pls = node_ipls(n);
+        sp_key_t *seps = node_ikeys(n);
         for (uint32_t i = pos; i + 1 < num; i++) {
-            SP_WR(heads[i], heads[i + 1]);
-            SP_WR(pls[i], pls[i + 1]);
+            sp_key_wr(seps[i], seps[i + 1]);
             SP_WR_REL(slots[i].val, slots[i + 1].val);
         }
     }
-}
-
-/*
- * Internal: sum[j] = heads[SP_IBLK * j] again for every line of heads from the one holding `pos` on, after
- * the heads from pos on have moved. (Entries past num are left as they are: a search never reads them.)
- */
-static inline void node_isum_fix(node_t *n, uint32_t pos)
-{
-    uint64_t *sum = node_isum(n), *heads = node_iheads(n);
-    SP_TOUCH_PAR(sum + pos / SP_IBLK, ((n->num + SP_IBLK - 1) / SP_IBLK - pos / SP_IBLK) * sizeof *sum);
-    for (uint32_t j = pos / SP_IBLK; j * SP_IBLK < n->num; j++) SP_WR(sum[j], heads[j * SP_IBLK]);
 }
 
 /*
@@ -82,15 +69,13 @@ static inline void node_insert_at(node_t *n, uint32_t pos, sp_key_t key, slot_t 
         node_tags_insert(n, width, pos, n->num, sp_tag(key));
         node_hd_set(n, width, pos, node_hkey(key, kf ? n->pfx : 0, width));
     } else {
-        SP_TOUCH_PAR(node_iheads(n) + pos, (n->num - pos + 1) * sizeof(uint64_t));
-        SP_TOUCH_PAR(node_ipls(n) + pos, (n->num - pos + 1) * sizeof(uint64_t));
+        SP_TOUCH_PAR(node_ikeys(n) + pos, (n->num - pos + 1) * sizeof(sp_key_t));
         SP_TOUCH_PAR(node_slots_w(n, width) + pos, (n->num - pos + 1) * sizeof(slot_t));
         node_shift_right(n, width, pos, n->num);
-        node_isep_wr(n, pos, key);
+        sp_key_wr(node_ikeys(n)[pos], key);
     }
     SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: the record behind a value is visible to its readers */
     SP_WR(n->num, n->num + 1);
-    if (!node_is_leaf(n)) node_isum_fix(n, pos);
 }
 
 /* remove the entry at `pos`, shifting the tail left (an internal key's copy is the caller's to retire first) */
@@ -103,12 +88,8 @@ static inline void node_remove_at(node_t *n, uint32_t pos, const sp_kfn_t *kf)
     if (node_is_leaf(n)) {
         SP_TOUCH_PAR((char *)node_tags(n, width) + pos, n->num - pos);
         node_tags_remove(n, width, pos, n->num);
-    } else {
-        SP_TOUCH_PAR(node_iheads(n) + pos, (n->num - pos) * sizeof(uint64_t));
-        SP_TOUCH_PAR(node_ipls(n) + pos, (n->num - pos) * sizeof(uint64_t));
     }
     SP_WR(n->num, n->num - 1);
-    if (!node_is_leaf(n)) node_isum_fix(n, pos);
 }
 
 /*
@@ -138,21 +119,16 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
         SP_TOUCH_PAR(node_tags(dst, width), count);
         node_tags_copy(dst, src, width, from, count);
     } else {
-        uint64_t *src_heads = node_iheads(src), *dst_heads = node_iheads(dst);
-        uint64_t *src_pls = node_ipls(src), *dst_pls = node_ipls(dst);
-        SP_TOUCH_PAR(src_heads + from, count * sizeof(uint64_t));
-        SP_TOUCH_PAR(src_pls + from, count * sizeof(uint64_t));
-        SP_TOUCH_PAR(dst_heads, count * sizeof(uint64_t));
-        SP_TOUCH_PAR(dst_pls, count * sizeof(uint64_t));
+        sp_key_t *src_seps = node_ikeys(src), *dst_seps = node_ikeys(dst);
+        SP_TOUCH_PAR(src_seps + from, count * sizeof(sp_key_t));
+        SP_TOUCH_PAR(dst_seps, count * sizeof(sp_key_t));
         for (uint32_t i = 0; i < count; i++) {
-            SP_WR(dst_heads[i], src_heads[from + i]);
-            SP_WR(dst_pls[i], src_pls[from + i]);
+            sp_key_wr(dst_seps[i], src_seps[from + i]);
             SP_WR_REL(dst_slots[i].val, src_slots[from + i].val);
         }
     }
     SP_WR(dst->num, count);
     SP_WR(src->num, from);
-    if (!node_is_leaf(dst)) node_isum_fix(dst, 0);     /* src keeps its first lines: their sum entries stand */
 }
 
 /* ---- a leaf's prefix length (node.h) ---- */

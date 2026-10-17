@@ -85,17 +85,16 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
                 }
                 st->keys += n->num;
             } else {
-                if (n->num == 0 || !sp_key_eq(node_isep(n, 0), n->lo)) FAIL("level %u: internal node must start with its own lo", l);
+                const sp_key_t *k = node_ikeys(n);
+                if (n->num == 0 || !sp_key_eq(k[0], n->lo)) FAIL("level %u: internal node must start with its own lo", l);
                 for (uint32_t i = 0; i < n->num; i++) {
-                    sp_key_t sep = node_isep(n, i);
-                    own(&owned, &nowned, &capowned, sep);
-                    if (!sp_key_le(n->lo, sep) || !sp_key_lt(sep, n->hi))
-                        FAIL("level %u: key %llu outside [%llu,%llu)", l, K(sep), K(n->lo), K(n->hi));
-                    if (i && !sp_key_lt(node_isep(n, i - 1), sep)) FAIL("level %u: keys not strictly ascending at %u", l, i);
-                    if (i % SP_IBLK == 0 && node_isum(n)[i / SP_IBLK] != sep.h) FAIL("level %u: sum %u is stale", l, i / SP_IBLK);
+                    own(&owned, &nowned, &capowned, k[i]);
+                    if (!sp_key_le(n->lo, k[i]) || !sp_key_lt(k[i], n->hi))
+                        FAIL("level %u: key %llu outside [%llu,%llu)", l, K(k[i]), K(n->lo), K(n->hi));
+                    if (i && !sp_key_lt(k[i - 1], k[i])) FAIL("level %u: keys not strictly ascending at %u", l, i);
                     node_t *kid = node_kids(n)[i].kid;
-                    if (kid != expect_child)          FAIL("level %u: entry %llu names the wrong child", l, K(sep));
-                    if (!sp_key_eq(sep, kid->lo))     FAIL("level %u: separator %llu != child lo %llu", l, K(sep), K(kid->lo));
+                    if (kid != expect_child)          FAIL("level %u: entry %llu names the wrong child", l, K(k[i]));
+                    if (!sp_key_eq(k[i], kid->lo))    FAIL("level %u: separator %llu != child lo %llu", l, K(k[i]), K(kid->lo));
                     expect_child = kid->next;
                 }
             }

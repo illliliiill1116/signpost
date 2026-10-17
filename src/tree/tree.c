@@ -33,7 +33,7 @@ void sp_free(sp_t *t)
     for (unsigned l = 0; l < t->height; l++) {
         for (node_t *n = t->head[l], *nx; n; n = nx) {
             nx = n->next;
-            if (l) for (uint32_t i = 0; i < n->num; i++) key_free(node_isep(n, i));   /* separators; fences go with the node */
+            if (l) for (uint32_t i = 0; i < n->num; i++) key_free(node_ikeys(n)[i]);   /* separators; fences go with the node */
             node_release(n);
         }
     }

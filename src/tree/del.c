@@ -46,13 +46,13 @@ static int leaf_unlink(sp_t *t, node_t **path, uint64_t *versions, uint64_t *old
         return -1;
     }
     SP_ASSERT(left->next == dead && sp_key_eq(left->hi, dead->lo) && dead->num == 1);
-    SP_ASSERT(sp_key_eq(node_isep(parent, pos), dead->lo) && node_kids(parent)[pos].kid == dead);
+    SP_ASSERT(sp_key_eq(node_ikeys(parent)[pos], dead->lo) && node_kids(parent)[pos].kid == dead);
 
     /* keys (tree/keys.h): the parent's separator for dead and left's old hi go; dead's hi moves to left */
     sp_key_t left_old_hi = left->hi, dead_hi = dead->hi;
     if (old) *old = node_vals(dead, t->kf)[0].val;
     node_remove_at(dead, 0, t->kf);
-    key_retire(node_isep(parent, pos));
+    key_retire(node_ikeys(parent)[pos]);
     node_remove_at(parent, pos, t->kf);
     sp_key_wr(left->hi, dead_hi);
     if (t->kf) {                            /* left's range widened: its prefix can only shrink (node.h) */

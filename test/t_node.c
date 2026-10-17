@@ -40,8 +40,7 @@ static void test_layout(void)
         CHECK(((uintptr_t)node_heads_w(n, w) & 7) == 0 && ((uintptr_t)node_vals_w(n, w) & 7) == 0, "w=%u: alignment", w);
     }
     printf("SP_CAP_REC=%zu (heads of %d bytes)\n", (size_t)SP_CAP_REC, (int)SP_REC_W);
-    CHECK((char *)(node_isum(n) + SP_ISUM) <= (char *)node_iheads(n) && ((uintptr_t)node_iheads(n) & 63) == 0);
-    CHECK((char *)(node_iheads(n) + SP_ICAP) <= (char *)node_ipls(n) && (char *)(node_ipls(n) + SP_ICAP) <= (char *)node_kids(n));
+    CHECK((char *)node_ikeys(n) + SP_ICAP * sizeof(sp_key_t) <= (char *)node_kids(n));
     CHECK((char *)(node_kids(n) + SP_ICAP) <= end);
     CHECK(((uintptr_t)node_vals(n, NULL) & 7) == 0 && ((uintptr_t)node_kids(n) & 7) == 0);
 
