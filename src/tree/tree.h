@@ -33,6 +33,11 @@
  *    never wait on each other while holding a lock (no deadlock, no lock
  *    order to get wrong). The split then runs to completion under those locks,
  *    so the tree is structurally consistent whenever a lock is released.
+ *  - Before a full leaf splits, it gives entries to a neighbour under the same
+ *    parent with room (put.c, leaf_shift): the same all-or-nothing upgrade
+ *    takes the leaf, the neighbour and the parent; the boundary between the
+ *    two leaves moves, in both fences and in the parent's separator. No node
+ *    appears or goes, so separators above the parent are untouched.
  *  - If every ancestor is full (W == height) the root splits and a new root
  *    level is created. That is decided under the old root's lock and
  *    re-checked against `height` once it is held.
@@ -95,6 +100,7 @@ struct sp {
     sp_kfn_t kfs;                    /* key_of, and its context */
     const sp_kfn_t *kf;              /* &kfs, or NULL: 8-byte keys only (node.h) */
     size_t   unlinked;               /* leaves unlinked so far (statistics); atomic add */
+    size_t   shifted;                /* full leaves that gave entries to a neighbour instead of splitting (statistics); atomic add */
     sp_hint_t hint;
 #if SP_FEAT_METER
     sp_meter_t meter;
@@ -107,6 +113,7 @@ typedef struct {
     size_t   nodes[SP_MAX_HEIGHT];   /* per level */
     size_t   keys;                   /* entries in the leaves */
     size_t   unlinked;               /* leaves unlinked since the tree was created */
+    size_t   shifted;                /* full leaves that gave entries to a neighbour (put.c, leaf_shift) */
 } sp_stats_t;
 int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen);
 

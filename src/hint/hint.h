@@ -37,7 +37,8 @@
  *                                      a crowded region, schedule a rebuild (by the caller's
  *                                      thread, single flight -- the model's own business).
  *   hint_<name>_on_split(h, ev)        ev: const hint_split_t *
- *   hint_<name>_on_unlink(h, ev)       ev: const hint_unlink_t *  (hint/types.h)
+ *   hint_<name>_on_unlink(h, ev)       ev: const hint_unlink_t *
+ *   hint_<name>_on_shift(h, ev)        ev: const hint_shift_t *  (hint/types.h)
  *                                      leaf structure changed. Called WHILE HOLDING node locks:
  *                                      bounded work only, no allocation, no waiting.
  *                                      The event carries the fences as values.
@@ -132,6 +133,15 @@ static inline void hint_on_unlink(sp_hint_t *h, const hint_unlink_t *ev)
 {
 #if SP_HINT_WANTS_EVENTS
     HINT_FN(on_unlink)(h, ev);
+#else
+    (void)h; (void)ev;
+#endif
+}
+
+static inline void hint_on_shift(sp_hint_t *h, const hint_shift_t *ev)
+{
+#if SP_HINT_WANTS_EVENTS
+    HINT_FN(on_shift)(h, ev);
 #else
     (void)h; (void)ev;
 #endif

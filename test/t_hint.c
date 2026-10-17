@@ -215,7 +215,8 @@ int main(void)
         printf("  %-9s %llu\n", names[k], (unsigned long long)h->outcomes[k]);
         CHECK(h->outcomes[k] > 0, "the chaos model never produced outcome '%s'", names[k]);
     }
-    printf("  splits=%llu unlinks=%llu\n", (unsigned long long)h->splits, (unsigned long long)h->unlinks);
+    printf("  splits=%llu unlinks=%llu shifts=%llu\n", (unsigned long long)h->splits, (unsigned long long)h->unlinks,
+           (unsigned long long)h->shifts);
     CHECK(h->splits > 0, "split events were not delivered");
     printf("  landed from above the leaves: %llu\n", (unsigned long long)h->landed_up);
     CHECK(h->landed_up > 0, "no landing started above the leaves");

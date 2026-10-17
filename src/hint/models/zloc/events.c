@@ -82,23 +82,39 @@ void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
     }
 }
 
+/*
+ * Keys [lo, hi), which leaf `from` held, are left's now; `succ` (NULL at the end) starts at hi. An unlink
+ * gives all of from's range (succ: the leaf after it), a shift the start of it (succ: from itself).
+ */
+static void give_left(zloc_tab_t *top, node_t *from, node_t *left, sp_key_t lo_key, sp_key_t hi_key, node_t *succ)
+{
+    uint64_t lo = zloc_proj(top, lo_key), hi = zloc_proj(top, hi_key);
+    uint64_t succ_lo = succ ? hi : 0;
+    unsigned budget  = SP_ZLOC_SET_CAP;
+    fill(top, node_number(left), lo, hi, node_number(succ), succ_lo, &budget);
+
+    /* the bucket that starts before lo and named `from` as its `next` */
+    zloc_where_t at;
+    if (locate(top, lo, &at) && at.start < lo) {
+        zloc_tab_t *tab = at.tab;
+        HINT_TOUCH(&tab->entry[at.bucket]);
+        uint64_t old = SP_RD(tab->entry[at.bucket]);
+        if (hent_next(old) == node_number(from))
+            swap_entry(tab, at.bucket, old, hent_make(at.start, tab->shift, hent_leaf(old), node_number(succ), succ_lo));
+    }
+}
+
 void hint_zloc_on_unlink(hint_zloc_t *z, const hint_unlink_t *ev)
 {
     __atomic_sub_fetch(&z->leaves, 1, __ATOMIC_RELAXED);
     zloc_tab_t *top = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
     if (!top || !ZLOC_ON(EVENTS)) return;
-    uint64_t dead_lo = zloc_proj(top, ev->dead_lo), dead_hi = zloc_proj(top, ev->dead_hi);
-    uint64_t succ_lo = ev->succ ? dead_hi : 0;
-    unsigned budget  = SP_ZLOC_SET_CAP;
-    fill(top, node_number(ev->left), dead_lo, dead_hi, node_number(ev->succ), succ_lo, &budget);
+    give_left(top, ev->dead, ev->left, ev->dead_lo, ev->dead_hi, ev->succ);
+}
 
-    /* the bucket that starts before dead_lo and named `dead` as its `next` */
-    zloc_where_t at;
-    if (locate(top, dead_lo, &at) && at.start < dead_lo) {
-        zloc_tab_t *tab = at.tab;
-        HINT_TOUCH(&tab->entry[at.bucket]);
-        uint64_t old = SP_RD(tab->entry[at.bucket]);
-        if (hent_next(old) == node_number(ev->dead))
-            swap_entry(tab, at.bucket, old, hent_make(at.start, tab->shift, hent_leaf(old), node_number(ev->succ), succ_lo));
-    }
+void hint_zloc_on_shift(hint_zloc_t *z, const hint_shift_t *ev)
+{
+    zloc_tab_t *top = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
+    if (!top || !ZLOC_ON(EVENTS)) return;
+    give_left(top, ev->leaf, ev->left, ev->old_lo, ev->new_lo, ev->leaf);
 }

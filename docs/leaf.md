@@ -82,9 +82,10 @@ Which W is right is for the measurements to say (gate below), not for this docum
 
 ### Not here
 
-The value (8 bytes, the user's handle) is left as is. The fill factor (69.6%: random inserts split half
-full) would be the other big lever; redistributing on split was rejected earlier for its complexity, and
-this design does not bring it back.
+The value (8 bytes, the user's handle) is left as is. The fill factor is the other big lever, taken up
+later (2026-10-17) on its own: a full leaf first gives entries to a neighbour under the same parent
+(tree/put.c, leaf_shift), and random inserts leave leaves 83% full instead of 69%. YCSB 20M with
+key_of: 703 -> about 640 MB, load -12%, scans faster, gets unchanged.
 
 ## Trees of 8-byte keys
 

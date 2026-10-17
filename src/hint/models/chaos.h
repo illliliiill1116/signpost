@@ -28,7 +28,7 @@ typedef struct {
     node_t  *upper[CHAOS_SLOTS];     /* an internal node that covered such a key once */
     uint64_t outcomes[5];            /* indexed by SP_OBS_*; atomic adds */
     uint64_t landed_up;              /* HIT or WALKED from a candidate above the leaves */
-    uint64_t splits, unlinks;
+    uint64_t splits, unlinks, shifts;
 } hint_chaos_t;
 
 static inline unsigned chaos_slot(sp_key_t key) { return (unsigned)(sp_key_hash(key) >> 56); }
@@ -93,6 +93,13 @@ static inline void hint_chaos_on_unlink(hint_chaos_t *h, const hint_unlink_t *ev
     __atomic_fetch_add(&h->unlinks, 1, __ATOMIC_RELAXED);
     /* leave a pointer to the dead node behind on purpose */
     SP_WR(h->slot[chaos_slot(ev->dead_lo)], ev->dead);
+}
+
+static inline void hint_chaos_on_shift(hint_chaos_t *h, const hint_shift_t *ev)
+{
+    __atomic_fetch_add(&h->shifts, 1, __ATOMIC_RELAXED);
+    /* a pointer to a leaf that now starts above the keys it is stored for, on purpose */
+    SP_WR(h->slot[chaos_slot(ev->old_lo)], ev->leaf);
 }
 
 #endif

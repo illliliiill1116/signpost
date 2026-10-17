@@ -131,6 +131,42 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
     SP_WR(src->num, from);
 }
 
+/* leaf, locked or private: entries [from, from + count) into the caller's arrays (heads, values, tags) */
+static inline void node_leaf_take(node_t *n, unsigned width, uint32_t from, uint32_t count, uint64_t *heads, uint64_t *vals, uint8_t *tags)
+{
+    const slot_t  *slots     = node_vals_w(n, width);
+    const uint8_t *tag_bytes = (const uint8_t *)node_tags(n, width);
+    SP_TOUCH_PAR((char *)node_heads_w(n, width) + from * width, count * width);
+    SP_TOUCH_PAR(slots + from, count * sizeof(slot_t));
+    for (uint32_t i = 0; i < count; i++) {
+        heads[i] = node_hd(n, width, from + i);
+        vals[i]  = slots[from + i].val;
+        tags[i]  = tag_bytes[from + i];
+    }
+}
+
+/*
+ * Leaf, locked: it holds exactly these num entries from now on, written over the old ones (the tags a
+ * whole word at a time, as every tag update is). Readers that see it half written fail validation.
+ */
+static inline void node_leaf_set(node_t *n, unsigned width, const uint64_t *heads, const uint64_t *vals, const uint8_t *tags, uint32_t num)
+{
+    slot_t   *slots = node_vals_w(n, width);
+    uint64_t *words = node_tags(n, width);
+    SP_TOUCH_PAR(node_heads_w(n, width), num * width);
+    SP_TOUCH_PAR(slots, num * sizeof(slot_t));
+    for (uint32_t i = 0; i < num; i++) {
+        node_hd_set(n, width, i, heads[i]);
+        SP_WR_REL(slots[i].val, vals[i]);                   /* release: as node_insert_at */
+    }
+    for (uint32_t w = 0; w * 8 < num; w++) {
+        uint64_t word = 0;
+        for (uint32_t b = 0; b < 8 && w * 8 + b < num; b++) word |= (uint64_t)tags[w * 8 + b] << (8 * b);
+        SP_WR(words[w], word);
+    }
+    SP_WR(n->num, num);
+}
+
 /* ---- a leaf's prefix length (node.h) ---- */
 
 /* a split takes a leaf's heads again from the records once its fences share this many more bytes than pfx */
@@ -156,18 +192,25 @@ static inline void node_leaf_heads_at(node_t *n, const sp_kfn_t *kf, unsigned p)
  *     new head (4 B)  <-- p -->[ s0 s1 | h0 h1 ]                      dropped = pfx - p = 2 bytes
  *                               ^ from the lower fence   ^ the old head, moved down by `dropped` bytes
  */
+/*
+ * One head of a key taken `dropped` bytes earlier: `shared` holds the bytes every key shares from the new
+ * start on (at the top of a word: a fence's sp_key_head at the new start).
+ */
+static inline uint64_t node_head_widen_(uint64_t head, unsigned width, uint64_t shared, unsigned dropped)
+{
+    uint64_t old  = head << (64 - 8 * width);               /* the head's bytes, at the top of a word */
+    /* the top `dropped` bytes from the fence, then the old head's bytes after them (all fence bytes if 8+) */
+    uint64_t full = dropped >= 8 ? shared : (shared & ~(~(uint64_t)0 >> (8 * dropped))) | (old >> (8 * dropped));
+    return width == 8 ? full : full >> (64 - 8 * width);    /* back to `width` bytes */
+}
+
 static inline void node_leaf_heads_widen(node_t *n, unsigned p)
 {
     const unsigned width   = SP_REC_W;
     unsigned       dropped = n->pfx - p;                    /* prefix bytes that come back into the heads */
     uint64_t       shared  = sp_key_head(n->lo, p);         /* the lower fence's bytes from p on, at the top of a word */
     SP_TOUCH_PAR(node_heads_w(n, width), n->num * width);
-    for (uint32_t i = 0; i < n->num; i++) {
-        uint64_t old  = node_hd(n, width, i) << (64 - 8 * width);   /* the head's bytes, at the top of a word */
-        /* the top `dropped` bytes from the fence, then the old head's bytes after them (all fence bytes if 8+) */
-        uint64_t full = dropped >= 8 ? shared : (shared & ~(~(uint64_t)0 >> (8 * dropped))) | (old >> (8 * dropped));
-        node_hd_set(n, width, i, width == 8 ? full : full >> (64 - 8 * width));   /* back to `width` bytes */
-    }
+    for (uint32_t i = 0; i < n->num; i++) node_hd_set(n, width, i, node_head_widen_(node_hd(n, width, i), width, shared, dropped));
     SP_WR(n->pfx, (uint16_t)p);
 }
 

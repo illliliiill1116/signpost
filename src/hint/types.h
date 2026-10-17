@@ -84,6 +84,10 @@ typedef struct {
  *        [right_lo, right_hi); `succ` (NULL at the end of the chain) is the leaf starting at right_hi.
  * unlink: leaf `dead`, which covered [dead_lo, dead_hi), is gone; `left` absorbed its range and
  *        `succ` (NULL at the end) is the leaf starting at dead_hi, now left's neighbour.
+ * shift: leaf `leaf` gave the start of its range, [old_lo, new_lo), to its left neighbour `left`, and
+ *        starts at new_lo now (the tree evens out two leaves instead of splitting one). A leaf giving
+ *        entries to its right neighbour needs no event: the neighbour starts lower, which every
+ *        stored pointer to either leaf still allows.
  */
 typedef struct {
     node_t  *left, *right, *succ;
@@ -94,6 +98,11 @@ typedef struct {
     node_t  *dead, *left, *succ;
     sp_key_t dead_lo, dead_hi;
 } hint_unlink_t;
+
+typedef struct {
+    node_t  *leaf, *left;
+    sp_key_t old_lo, new_lo;
+} hint_shift_t;
 
 /* a node as sp_node_read saw it */
 typedef struct {

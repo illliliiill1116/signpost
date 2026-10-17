@@ -55,7 +55,7 @@
  *   relay.h     the state of a relay and of the tables it builds
  *   internal.h  what the files below share
  *   tab.c       freeing, retiring and sizing the hierarchy
- *   events.c    on_split / on_unlink: under the tree's locks, a bounded rewrite of leaf-pair entries
+ *   events.c    on_split / on_unlink / on_shift: under the tree's locks, a bounded rewrite of leaf-pair entries
  *   feedback.c  repair, deepen and refit from bad landings, sampling, and the duty of sampled operations
  *   fit.c       the fit relay: a table fitted to the leaves of a range (the whole tree, or one bucket)
  *   build.c     tables built from a list of fences, a bucket at a time (the fit relay's last phase)
@@ -123,6 +123,7 @@ void hint_zloc_stats(hint_zloc_t *z, hint_stats_t *st);   /* walks the hierarchy
 
 void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev);
 void hint_zloc_on_unlink(hint_zloc_t *z, const hint_unlink_t *ev);
+void hint_zloc_on_shift(hint_zloc_t *z, const hint_shift_t *ev);
 void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const hint_obs_t *obs);
 
 /* the common case, a direct hit with nothing to do, returns at once; anything else goes to feedback.c */

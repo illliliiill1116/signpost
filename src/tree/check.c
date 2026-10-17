@@ -102,6 +102,7 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
         if (l > 0 && expect_child) FAIL("level %u: children of level %u not all referenced", l, l - 1);
     }
     st->unlinked = t->unlinked;
+    st->shifted  = t->shifted;
     if (t->head[t->height - 1]->next) FAIL("top level has more than one node");
     qsort(owned, nowned, sizeof *owned, cmp_ptr);
     for (size_t i = 1; i < nowned; i++)
