@@ -1,0 +1,13 @@
+# SOSD books / osm_cellids, 100M keys (keys --sosd ... --n 100000000 --q 32000000), xbench --ycsb --threads 16, 2026-10-18.
+# art: C and A only (XB_NOE): ART-OLC livelocks in its scans on books (readLockOrRestart in N48::getChildren), so its E1/E16 are missing.
+data	index	keys	load	C1	C16	A1	A16	E1	E16	MB
+books	art	100000000	2.50	3.307	36.33	3.123	38.49	4690
+books	fb	100000000	2.42	3.873	37.20	3.545	37.96	1.362	18.67	3024
+books	hot	100000000	1.76	5.186	40.67	4.183	38.99	0.879	9.26	2965
+books	zloc+key	100000000	1.42	5.931	51.44	5.428	48.91	1.694	14.99	3193
+books	zloc	100000000	2.86	6.794	52.14	6.406	58.02	2.936	22.86	3672
+osm	art	100000000	1.88	3.383	33.94	2.911	33.42	4568
+osm	fb	100000000	2.36	3.747	36.22	3.455	35.02	1.366	16.05	3024
+osm	hot	100000000	1.68	4.745	38.57	3.770	36.27	0.828	7.99	2823
+osm	zloc+key	100000000	1.52	5.106	47.57	4.685	43.78	1.769	17.66	3215
+osm	zloc	100000000	2.65	5.990	54.43	5.859	54.38	2.587	21.66	3695
