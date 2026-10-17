@@ -160,6 +160,23 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
     (`sp_new` with or without `key_of`).
   - Byte-string keys (`eval/out/str-upd.tsv`, 10M, rand / prefix x 32 / 128 B, against 3c): C +1 to +27%,
     A +4 to +25% (one +69%), load level, E1 and E8 level, E16 -6% (two of two reruns at `rand` 32).
+- **Open: one-thread gets of `NAME+key` at 100M.** Uniform lookups of the YCSB 100M keys, one thread,
+  counted with perf over the lookups alone (2026-10-17, after leaf shifts): a tree of 8-byte keys 818
+  cycles and 241 instructions per get, `zloc+key` 1045 and 343 (-22% throughput; at 16 threads the gap is
+  smaller, C16 about 72 against 84). Taken apart, each piece A/B against the same binary:
+  - the record compare inside the get (a get that trusts an equal head): about 5%, 34 instructions;
+  - the fourth cache line of header and tags (152 tags; 128, which fit in three lines as for 8-byte keys):
+    2 to 3%, 0.5 DRAM fills per get;
+  - the general key (an entry for 8-byte keys whose length the compiler knows): 8% with 8-byte heads,
+    nothing with 4-byte heads;
+  - not the EBR fence (a relaxed store: +2% for both kinds, as mem.h says).
+  With 8-byte heads, so the same layout as a tree of 8-byte keys and the same DRAM fills per get (5.7
+  against 5.6), the trusting get with the 8-byte entry still takes 928 cycles: about 13% is code, not
+  layout. Its mark: dispatch stalls on a full integer scheduler, 140 to 300 cycles per get against 31,
+  so some instructions wait on a miss and keep the next get's loads from dispatching. The counts of cmov
+  and setcc are the same in both paths. Below 5%, A/B results do not add up: the L1 prefetcher's DRAM
+  fills move between 0.7 and 2.7 per get from one binary to the next (code placement trains it). Next:
+  IBS on native Linux (per-instruction load latency), which WSL does not expose.
 - **3d. P2 in internal nodes,** only if routing still shows in the profile after 3b.
 
 ## Decisions
