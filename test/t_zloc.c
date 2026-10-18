@@ -22,14 +22,14 @@ static uint64_t rnd(uint64_t *s)
     return *s;
 }
 
-typedef struct { size_t tables, entries, named, subs; uint64_t bytes; unsigned depth; } census_t;
+typedef struct { size_t tables, entries, named, subs, deeper; uint64_t bytes; unsigned depth; } census_t;
 
-static size_t tbytes(uint64_t nb, unsigned depth)          /* a top table carries its lens */
+static size_t tbytes(uint64_t nb, int has_lens)            /* a top table carries its lens, so does a deeper one */
 {
-    return (sizeof(zloc_tab_t) + nb * sizeof(uint64_t) + (depth ? 0 : sizeof(zloc_lens_t)) + SP_CACHE_LINE - 1) & ~(size_t)(SP_CACHE_LINE - 1);
+    return (sizeof(zloc_tab_t) + nb * sizeof(uint64_t) + (has_lens ? sizeof(zloc_lens_t) : 0) + SP_CACHE_LINE - 1) & ~(size_t)(SP_CACHE_LINE - 1);
 }
 
-static const zloc_tab_t *g_top;                             /* the hierarchy being checked: its lens projects */
+static const zloc_lens_t *g_lens;                           /* the lens of the table being checked */
 
 /*
  * What a phase can claim of every entry. ANY: deletes free leaves, so an entry may name a node that died
@@ -50,24 +50,34 @@ static int starts_below(sp_t *t, uint32_t i, uint64_t kp, int claim, const char 
     if (!ok) return 0;
     if (claim == ANY) return 1;
     CHECK(nn.level == 0, "%s at %llx: names a node above the leaves", what, (unsigned long long)at);
-    CHECK(claim < STARTS || zloc_proj(g_top, nn.lo) <= kp, "%s at %llx: names a node that starts at %llx, above %llx", what,
-          (unsigned long long)at, (unsigned long long)zloc_proj(g_top, nn.lo), (unsigned long long)kp);
+    CHECK(claim < STARTS || zloc_proj_lens(g_lens, nn.lo) <= kp, "%s at %llx: names a node that starts at %llx, above %llx", what,
+          (unsigned long long)at, (unsigned long long)zloc_proj_lens(g_lens, nn.lo), (unsigned long long)kp);
     return 1;
 }
 
-/* a table serving the keys [lo, hi) of its parent (the top table: its own range) */
-static void check_tab(sp_t *t, const zloc_tab_t *tab, uint64_t lo, uint64_t hi, unsigned depth, int top, int claim, census_t *c)
+/* a table serving the keys [lo, hi) of its parent (the top table: its own range), projected with `lens` */
+static void check_tab(sp_t *t, const zloc_tab_t *tab, const zloc_lens_t *lens, uint64_t lo, uint64_t hi, unsigned depth, int top,
+                      int claim, census_t *c)
 {
     c->tables++;
-    c->bytes += tbytes(tab->nbuckets, tab->depth);
+    c->bytes += tbytes(tab->nbuckets, !tab->depth || tab->lens_off);
     if (depth > c->depth) c->depth = depth;
     CHECK(tab->nbuckets > 0, "table without buckets");
-    if (!top) {
+    if (!top && tab->lens_off) {                            /* a deeper lens: its own projections, any of them can reach it */
+        lens = zloc_lens(tab);
+        c->deeper++;
+        CHECK(lens->offset == tab->lens_off, "a deeper lens at offset %u in a table that says %u", lens->offset, tab->lens_off);
+        CHECK(!hent_is_sub(tab->below), "below entry is a pointer");
+        starts_below(t, hent_leaf(tab->below), 0, ANY, "below", tab->base);
+        lo = tab->base;
+        hi = UINT64_MAX;
+    } else if (!top) {
         CHECK(tab->base >= lo || tab->base + (tab->nbuckets << tab->shift) > lo, "sub-table at %llx lies below its bucket [%llx, %llx)",
               (unsigned long long)tab->base, (unsigned long long)lo, (unsigned long long)hi);
         CHECK(tab->base < hi, "sub-table at %llx starts past its bucket [%llx, %llx)", (unsigned long long)tab->base,
               (unsigned long long)lo, (unsigned long long)hi);
         CHECK(!hent_is_sub(tab->below), "below entry is a pointer");
+        g_lens = lens;
         c->named += starts_below(t, hent_leaf(tab->below), tab->base > lo ? lo : tab->base, claim, "below", tab->base);
     }
     for (uint64_t b = 0; b < tab->nbuckets; b++) {
@@ -78,9 +88,10 @@ static void check_tab(sp_t *t, const zloc_tab_t *tab, uint64_t lo, uint64_t hi, 
             c->subs++;
             /* keys of this bucket that reach it: [max(s, lo), min(end, hi)), or past its range up to hi for the last one */
             uint64_t klo = s > lo ? s : lo, khi = b == tab->nbuckets - 1 && !top ? hi : (end < hi ? end : hi);
-            check_tab(t, hent_sub_ptr(e), klo, khi, depth + 1, 0, claim, c);
+            check_tab(t, hent_sub_ptr(e), lens, klo, khi, depth + 1, 0, claim, c);
             continue;
         }
+        g_lens = lens;
         uint64_t first = s > lo ? s : lo;                   /* the smallest key the bucket can get */
         if (first >= hi) continue;                          /* a bucket of a cut table no key reaches */
         c->named += starts_below(t, hent_leaf(e), first, claim, "leaf field", s);
@@ -98,15 +109,14 @@ static census_t check_model(sp_t *t, int claim, int dense, const char *phase)
     const zloc_tab_t *top = h->top;
     CHECK(top, "%s: no table", phase);
     if (!top) return c;
-    g_top = top;
-    check_tab(t, top, top->base, top->base + (top->nbuckets << top->shift), 0, 1, claim, &c);
+    check_tab(t, top, zloc_lens(top), top->base, top->base + (top->nbuckets << top->shift), 0, 1, claim, &c);
     if (dense) CHECK(c.named > c.entries / 4, "%s: the tables name almost nothing (%zu of %zu entries)", phase, c.named, c.entries);
     hint_stats_t st;
     hint_zloc_stats(h, &st);
     CHECK(c.bytes == st.bytes, "%s: %llu bytes reported, %llu in the tables", phase,
           (unsigned long long)st.bytes, (unsigned long long)c.bytes);
-    printf("  %-14s leaves=%-6llu tables=%-5zu subs=%-5zu entries=%-7zu depth=%u | builds=%llu relays=%llu refits=%llu deepened=%llu%s\n",
-           phase, (unsigned long long)h->leaves, c.tables, c.subs, c.entries, c.depth, (unsigned long long)h->rebuilds,
+    printf("  %-14s leaves=%-6llu tables=%-5zu subs=%-5zu deeper=%-3zu entries=%-7zu depth=%u | builds=%llu relays=%llu refits=%llu deepened=%llu%s\n",
+           phase, (unsigned long long)h->leaves, c.tables, c.subs, c.deeper, c.entries, c.depth, (unsigned long long)h->rebuilds,
            (unsigned long long)h->relays, (unsigned long long)h->refits, (unsigned long long)h->deepened,
            h->relay.kind ? " (relay running)" : "");
     return c;
@@ -172,6 +182,39 @@ static void test_lens(uint64_t *s)
     CHECK(missed == 0, "lens: %zu lookups missed", missed);
     CHECK(h->top && h->top->lens_off == 0, "lens: offset still %u with keys outside the prefix", h->top ? h->top->lens_off : 0);
     check_model(t, LIVE, 1, "lens outside");
+    char err[200];
+    CHECK(sp_check(t, NULL, err, sizeof err) == 0, "%s", err);
+    sp_free(t);
+    free(rec);
+}
+
+/*
+ * Keys that share prefixes of their own (URLs: a host, then its paths): 16 hosts, the keys of each sharing 23
+ * bytes, the whole set only its first byte. The tree's lens cannot help (one projection for a whole host),
+ * so the buckets that its gets keep failing in get tables with deeper lenses (zloc/tab.h "Deeper lenses").
+ */
+static void test_deeper(uint64_t *s)
+{
+    enum { N = 100000, H = 16, P = 23 };
+    lrec_t *rec = calloc(N, sizeof *rec);
+    sp_t *t = sp_new(lrec_key, NULL);
+    size_t missed = 0;
+    for (size_t n = 0; n < N; n++) {
+        lrec_t *r = &rec[n];
+        unsigned host = (unsigned)(rnd(s) % H);
+        snprintf((char *)r->b, sizeof r->b, "h%02u.example.org/path/", host * 6 + 3);   /* 23 bytes */
+        r->len = P + 12;
+        for (int j = P; j < r->len; j++) r->b[j] = (uint8_t)(1 + rnd(s) % 255);
+        sp_put(t, r->b, r->len, (uint64_t)(uintptr_t)r, NULL);
+    }
+    for (size_t i = 0; i < 8 * N; i++) {
+        const lrec_t *r = &rec[rnd(s) % N];
+        uint64_t v;
+        missed += !(sp_get(t, r->b, r->len, &v) == 1 && v == (uint64_t)(uintptr_t)r);
+    }
+    CHECK(missed == 0, "deeper: %zu lookups missed", missed);
+    census_t c = check_model(t, LIVE, 1, "deeper lenses");
+    CHECK(c.deeper > 0, "deeper: no table with a lens of its own");
     char err[200];
     CHECK(sp_check(t, NULL, err, sizeof err) == 0, "%s", err);
     sp_free(t);
@@ -277,6 +320,7 @@ int main(void)
     sp_free(t);
 
     test_lens(&s);
+    test_deeper(&s);
     test_events(&s);
     return TEST_DONE();
 }

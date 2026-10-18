@@ -39,7 +39,7 @@ static int copy_dst(zloc_relay_t *relay)
 {
     zloc_copy_t *copy = &relay->copy;
     zloc_tab_t  *src  = relay->src;
-    zloc_tab_t  *dst  = aligned_alloc(SP_CACHE_LINE, tab_bytes(copy->nbuckets, 0));
+    zloc_tab_t  *dst  = aligned_alloc(SP_CACHE_LINE, tab_bytes(copy->nbuckets, 1));
     if (!dst) return 0;
     HINT_TOUCH_RANGE(dst, sizeof *dst);
     memcpy(dst, src, sizeof *dst);

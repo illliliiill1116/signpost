@@ -17,14 +17,24 @@
 #include "hint/hint.h"
 #include "hint/models/zloc/internal.h"
 
-/*
- * The buckets that start in [from, to) now belong to leaf `owner`; leaf `succ` starts at projected key
- * succ_lo (0: no succ). Leaf-pair entries are rewritten, sub-tables are entered (the pointer stays), and
- * each visited entry costs one unit of the shared budget: the locks are held, so the work is bounded.
- * An entry we do not reach still names a leaf with lo <= its bucket start, which is all a hint needs.
- */
-static void fill(zloc_tab_t *tab, uint32_t owner, uint64_t from, uint64_t to, uint32_t succ, uint64_t succ_lo, unsigned *budget)
+/* replace a leaf-pair entry with `replacement` unless it changed since `old` was read (then the newer one stays):
+   never one that became a sub-table meanwhile (a deepen published it; overwritten, it would be lost) */
+static inline void swap_entry(zloc_tab_t *tab, uint64_t bucket, uint64_t old, uint64_t replacement)
 {
+    if (replacement != old && !hent_is_sub(old))
+        __atomic_compare_exchange_n(&tab->entry[bucket], &old, replacement, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+}
+
+/*
+ * The buckets that start in [lo, hi) (leaf starts: zloc_start_lens, under the lens of each table) now
+ * belong to leaf `owner`; leaf `succ` (0: none) starts at hi. Leaf-pair entries are rewritten, sub-tables
+ * are entered (the pointer stays; one with a deeper lens projects lo and hi again), and each visited entry
+ * costs one unit of the shared budget: the locks are held, so the work is bounded. An entry we do not
+ * reach still names a leaf with lo <= its bucket start, which is all a hint needs.
+ */
+static void fill(zloc_tab_t *tab, const zloc_lens_t *lens, uint32_t owner, sp_key_t lo, sp_key_t hi, uint32_t succ, unsigned *budget)
+{
+    uint64_t from = zloc_start_lens(lens, lo), to = zloc_start_lens(lens, hi), succ_lo = succ ? to : 0;
     if (to <= tab->base) return;
     uint64_t bucket = from > tab->base ? (from - tab->base) >> tab->shift : 0;   /* the bucket that contains `from` */
     for (; bucket < tab->nbuckets && *budget; bucket++) {
@@ -33,21 +43,16 @@ static void fill(zloc_tab_t *tab, uint32_t owner, uint64_t from, uint64_t to, ui
         (*budget)--;
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);
         if (hent_is_sub(entry)) {                           /* a sub-table that overlaps the range, even if its bucket starts before it */
-            zloc_tab_t *sub = hent_sub_ptr(entry);
-            if (start >= from && sub->base >= from) SP_WR(sub->below, hent_make(sub->base, sub->shift, owner, 0, 0));
-            fill(sub, owner, from, to, succ, succ_lo, budget);
+            zloc_tab_t        *sub      = hent_sub_ptr(entry);
+            const zloc_lens_t *sub_lens = zloc_tab_lens(sub, lens);
+            if (start >= from && sub->base >= zloc_start_lens(sub_lens, lo))
+                SP_WR(sub->below, hent_make(sub->base, sub->shift, owner, 0, 0));
+            fill(sub, sub_lens, owner, lo, hi, succ, budget);
         } else if (start >= from) {                         /* the bucket that contains `from` but starts before it is fixed by the caller */
-            HINT_TOUCH(&tab->entry[bucket]);
-            SP_WR(tab->entry[bucket], hent_make(start, tab->shift, owner, succ, succ_lo));
+            HINT_TOUCH(&tab->entry[bucket]);              /* a CAS: a deepen may have made it a sub-table meanwhile (that stays) */
+            swap_entry(tab, bucket, entry, hent_make(start, tab->shift, owner, succ, succ_lo));
         }
     }
-}
-
-/* replace an entry with `replacement` unless it changed since `old` was read (then the newer one stays) */
-static inline void swap_entry(zloc_tab_t *tab, uint64_t bucket, uint64_t old, uint64_t replacement)
-{
-    if (replacement != old)
-        __atomic_compare_exchange_n(&tab->entry[bucket], &old, replacement, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }
 
 void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
@@ -55,16 +60,16 @@ void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
     uint64_t    leaves = __atomic_add_fetch(&z->leaves, 1, __ATOMIC_RELAXED);
     zloc_tab_t *top    = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
     if (top && ZLOC_ON(EVENTS)) {
-        uint64_t right_lo = zloc_proj(top, ev->right_lo), right_hi = zloc_proj(top, ev->right_hi);
-        unsigned budget   = SP_ZLOC_SET_CAP;
-        fill(top, node_number(ev->right), right_lo, right_hi, node_number(ev->succ), ev->succ ? right_hi : 0, &budget);
+        unsigned budget = SP_ZLOC_SET_CAP;
+        fill(top, zloc_lens(top), node_number(ev->right), ev->right_lo, ev->right_hi, node_number(ev->succ), &budget);
 
         /* the bucket that contains right_lo but starts before it: its `next` is now `right` */
         zloc_where_t at;
-        if (locate(top, right_lo, &at) && at.start < right_lo) {
+        if (locate(top, ev->right_lo, 1, &at) && at.start < at.proj) {
             zloc_tab_t *tab = at.tab;
+            uint64_t right_lo = at.proj;
             HINT_TOUCH(&tab->entry[at.bucket]);
-            uint64_t old     = SP_RD(tab->entry[at.bucket]), left_lo = zloc_proj(top, ev->left_lo);
+            uint64_t old     = SP_RD(tab->entry[at.bucket]), left_lo = zloc_start_lens(at.lens, ev->left_lo);
             uint32_t left    = node_number(ev->left);
             uint32_t holder  = left_lo <= at.start ? left : hent_leaf(old);    /* who holds the bucket's start */
             int left_is_next = left_lo > at.start && hent_next(old) == left;
@@ -88,15 +93,14 @@ void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
  */
 static void give_left(zloc_tab_t *top, node_t *from, node_t *left, sp_key_t lo_key, sp_key_t hi_key, node_t *succ)
 {
-    uint64_t lo = zloc_proj(top, lo_key), hi = zloc_proj(top, hi_key);
-    uint64_t succ_lo = succ ? hi : 0;
-    unsigned budget  = SP_ZLOC_SET_CAP;
-    fill(top, node_number(left), lo, hi, node_number(succ), succ_lo, &budget);
+    unsigned budget = SP_ZLOC_SET_CAP;
+    fill(top, zloc_lens(top), node_number(left), lo_key, hi_key, node_number(succ), &budget);
 
     /* the bucket that starts before lo and named `from` as its `next` */
     zloc_where_t at;
-    if (locate(top, lo, &at) && at.start < lo) {
+    if (locate(top, lo_key, 1, &at) && at.start < at.proj) {
         zloc_tab_t *tab = at.tab;
+        uint64_t succ_lo = succ ? zloc_start_lens(at.lens, hi_key) : 0;
         HINT_TOUCH(&tab->entry[at.bucket]);
         uint64_t old = SP_RD(tab->entry[at.bucket]);
         if (hent_next(old) == node_number(from))

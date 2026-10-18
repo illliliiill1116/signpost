@@ -210,5 +210,23 @@ Real keys: `sbench --file PATH` reads one key a line (a final byte 0x01 makes th
   2.59, Cz1 4.08 -> 4.32.
 - memory: 26-45 MB above HOT, the smallest (3-5 B a key), 8-13% below zloc on 2026-10-03.
 
+Real keys (`eval/out/str-real.tsv`, 10M of each file, `sbench --file`), 2026-10-18. On the URLs zloc was
+2.5x slower than nop (no model): Cz1 0.80 against 2.05 (HOT 2.66). Its 8-byte projection told 88% of
+neighbouring leaves apart by nothing (the leaves of one host share 20-40 bytes; the tree's lens only
+`com,mi`), so 81% of gets were rejected or gave up after 3 steps. Two changes in zloc:
+- strict starts: a leaf's start is its lo's projection only when that is all of lo, else one more
+  (`zloc_start_lens`, `sp_key_proj_exact`). A key whose projection equals a longer lo's may be below it,
+  and the entry named that leaf: a rejected landing. Rejections went from 40% to 0 (they became walks).
+- deeper lenses (zloc/tab.h): a bucket fit whose leaves start with keys longer than their projections
+  gives its table a lens of its own, at their common prefix (fit.c `choose_deeper`, a second walk). The
+  landing projects the key again there (out of line); 8-byte keys never get one. Which leaves belong to
+  a bucket is now decided by lo's projection, not the start (a run of leaves with one projection starts
+  one past it, but their keys land at it).
+Gets on the URLs: hit 8% -> 35%, walked 17% -> 35%, gave up 75% -> 30%, model loads 2.7 -> 4.6; Wikipedia
+titles: gave up 9% -> 1.5%. Cz1: URLs 0.80 -> 1.40 (nop 2.19), titles 2.09 -> 2.85-3.02 (nop 3.12-3.18);
+A1 1.23 / 2.54-2.65. An offline model of the tables (built whole from the leaves, not grown by feedback)
+puts the URLs at 59% hit, 34% walked, 7% given up with 5.3 tables read: what feedback has not grown yet.
+8-byte keys: unchanged (C1 at 100M within noise, +2 instructions a get).
+
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)

@@ -35,6 +35,8 @@
  *   sp_key_proj(k)            sp_key_head(k, 0): order-preserving, lossy in general. Only performance
  *                             depends on it, never correctness (hint.h "valid start" lemma).
  *   sp_key_proj_at(k, off)    sp_key_head(k, off): for a model that has learned its keys share off bytes
+ *   sp_key_proj_exact(k, off) whether that projection is all of k past off (k ends by off + 8): then every
+ *                             key with that projection or more is >= k; otherwise only those with more are
  *   sp_key_from_proj(p, off)  an 8-byte key with head p at off 0 (off > 0: the smallest key), to search by projection
  * Persistent model state holds projections, never keys.
  */
@@ -197,6 +199,7 @@ static inline sp_key_t sp_key_prefix(sp_key_t k, size_t n)
 
 static inline uint64_t sp_key_proj(sp_key_t k)                 { return sp_key_head(k, 0); }
 static inline uint64_t sp_key_proj_at(sp_key_t k, size_t off)  { return sp_key_head(k, off); }
+static inline int      sp_key_proj_exact(sp_key_t k, size_t off) { return sp_key_len(k) <= off + 8; }
 static inline sp_key_t sp_key_from_proj(uint64_t p, size_t off) { return off ? SP_KEY_MIN : sp_key_from_u64(p); }
 
 #endif

@@ -26,7 +26,9 @@
  *
  * A key goes to `next` when its offset into the bucket, in units, is >= next_at. Rounding next_at up
  * makes that imply key >= next.lo, so the pick never names a leaf that starts above the key: either
- * answer is a valid start (the valid-start lemma, hint.h).
+ * answer is a valid start (the valid-start lemma, hint.h). That needs next_lo (and a leaf's start in
+ * general) to be a projection at and above which every key is >= the leaf's lo: lo's own projection
+ * only if it is all of lo; for a longer lo, one more (zloc/tab.h, zloc_start).
  */
 #ifndef SP_HINT_ENTRY_H
 #define SP_HINT_ENTRY_H

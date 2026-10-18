@@ -18,6 +18,7 @@ typedef struct {
 
 typedef struct {
     const zloc_lens_t *lens;     /* the lens a top table gets */
+    const zloc_lens_t *root_lens;/* a bucket's fit with a deeper lens (tab.h): the lens its root table gets; else NULL */
     hint_fence_t *fences;        /* fences[0] holds the range's start, fences[1..] start inside it, strictly increasing */
     uint64_t     *fence_proj;    /* their projected starts; fence_proj[0] = 0 */
     size_t        count, cap;
@@ -40,6 +41,7 @@ typedef struct {
     uint64_t start, end;    /* its projected keys [start, end) */
     unsigned depth, shift;  /* the table it is in: depth and bucket width 2^shift (found again from the top at publish) */
     uint64_t old_entry;     /* its entry if a sub-table (refit: it must still be there at publish), else 0 */
+    zloc_lens_t lens;       /* the lens the table it is in projects with */
 } zloc_bucket_t;
 
 /* the copy relay (copy.c): a top table with more buckets */
@@ -63,7 +65,14 @@ typedef struct {
     node_t       *walk_node;    /* the level-1 node that starts at resume, if the last step got there (checked before use) */
     size_t        fence_at;     /* KMIN / KMAX: the fence reached */
     uint64_t      min_proj, max_proj;   /* projections of the smallest and largest key */
-    zloc_lens_t   lens;         /* the projection the fit works in: a whole-tree fit's own (PROBE), else the top table's */
+    zloc_lens_t   lens;         /* the projection the fit works in: a whole-tree fit's own (PROBE), else the target's table's */
+    zloc_lens_t   deeper;       /* a bucket's fit: the first fence inside, then (pass 2) the deeper lens its fences are projected with */
+    uint32_t      first_len;    /* the first fence's length */
+    uint32_t      common;       /* the common prefix of the fences inside so far */
+    int           inexact;      /* one of them is longer than its projection under `lens` */
+    size_t        seen;         /* fences inside seen by the (first) walk, those with one projection included */
+    int           pass2;        /* walking again, projecting with `deeper` */
+    zloc_lens_t   top_lens;     /* a bucket's fit: the top table's lens when it started (checked at publish) */
     zloc_build_t  build;
 } zloc_fit_t;
 

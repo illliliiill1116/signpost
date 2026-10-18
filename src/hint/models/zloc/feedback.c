@@ -96,38 +96,43 @@ static void duty(hint_zloc_t *z, struct sp *t)
  * That leaf either holds the bucket's start (it becomes the pair's leaf, its right neighbour the next), or
  * starts inside the bucket (it becomes the next).
  */
-static void repair(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_where_t *at, node_t *leaf)
+static void repair(hint_zloc_t *z, struct sp *t, const zloc_where_t *at, node_t *leaf)
 {
     zloc_tab_t *tab = at->tab;
     hint_node_t ended;
     if (!sp_node_read(t, leaf, &ended) || ended.level != 0) return;   /* changed since the operation: the next one repairs */
     HINT_TOUCH(&tab->entry[at->bucket]);
-    uint64_t old = SP_RD(tab->entry[at->bucket]), lo_proj = zloc_proj(top, ended.lo), entry;
+    uint64_t old = SP_RD(tab->entry[at->bucket]), lo_proj = zloc_start_lens(at->lens, ended.lo), entry;
     if (lo_proj <= at->start) {
         entry = hent_make(at->start, tab->shift, node_number(leaf), node_number(ended.next),
-                          ended.next ? zloc_proj(top, ended.hi) : 0);
+                          ended.next ? zloc_start_lens(at->lens, ended.hi) : 0);
     } else {                                                /* the leaf starts inside the bucket: it is the `next` */
         entry = hent_make(at->start, tab->shift, hent_leaf(old), node_number(leaf), lo_proj);
     }
-    if (entry != old && __atomic_compare_exchange_n(&tab->entry[at->bucket], &old, entry, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+    if (entry != old && !hent_is_sub(old) &&                /* (a deepen made it a sub-table meanwhile: that stays) */
+        __atomic_compare_exchange_n(&tab->entry[at->bucket], &old, entry, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         __atomic_fetch_add(&z->repairs, 1, __ATOMIC_RELAXED);
 }
 
 /*
- * Whether SP_ZLOC_T or more leaves start inside the bucket [start, end): read from n (the entry's leaf),
- * a few leaves at most. A bad landing does not always mean a crowded bucket (a stale entry does it too),
+ * Whether SP_ZLOC_T or more leaves after n (the entry's leaf) hold keys of the bucket [start, end): their
+ * lo's projection (not their start: a run of leaves whose lo all project to one value starts one past
+ * it, but their keys land at it) is in the bucket. Read from n, a few leaves at most. A bad landing does not always mean a crowded bucket (a stale entry does it too),
  * and a fit costs a descent and a level-1 node's children before it can tell: this is the cheap way to say no.
  */
-static int crowded(struct sp *t, const zloc_tab_t *top, uint64_t start, uint64_t end, node_t *n)
+static int crowded(struct sp *t, const zloc_lens_t *lens, uint64_t start, uint64_t end, node_t *n)
 {
     hint_node_t leaf;
     unsigned    hops = 0, inside = 0;
     for (; n; n = leaf.next, hops++) {
         if (hops == 64 + SP_ZLOC_T || !sp_node_read(t, n, &leaf) || leaf.level != 0) return 0;
-        uint64_t lo_proj = zloc_proj(top, leaf.lo);
-        if (hops == 0 && lo_proj > start) return 0;         /* the entry names a leaf above the bucket: stale */
+        if (hops == 0) {
+            if (zloc_start_lens(lens, leaf.lo) > start) return 0;   /* the entry names a leaf above the bucket: stale */
+            continue;
+        }
+        uint64_t lo_proj = zloc_proj_lens(lens, leaf.lo);
         if (lo_proj >= end) return 0;
-        if (lo_proj > start && ++inside >= SP_ZLOC_T) return 1;
+        if (lo_proj >= start && ++inside >= SP_ZLOC_T) return 1;
     }
     return 0;
 }
@@ -162,14 +167,14 @@ static void above_top(hint_zloc_t *z, zloc_tab_t *top, uint64_t random)
 }
 
 /* deepen: the leaf-pair bucket at `at`, if crowded, becomes a table of its own */
-static void deepen(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_where_t *at)
+static void deepen(hint_zloc_t *z, struct sp *t, const zloc_where_t *at)
 {
     if (!building_trylock(z)) return;
-    zloc_bucket_t target = bucket_of(at->tab, at->bucket, 0);
+    zloc_bucket_t target = bucket_of(at->tab, at->lens, at->bucket, 0);
     if (z->relay.kind != ZLOC_COPY && !zloc_fit_running(z, &target)) {   /* a copy moves sub-tables: wait */
         uint64_t old = SP_RD_ACQ(at->tab->entry[at->bucket]);
         if (!hent_is_sub(old) &&
-            (!ZLOC_ON(CROWDED) || crowded(t, top, target.start, target.end, node_from_index(hent_leaf(old)))))
+            (!ZLOC_ON(CROWDED) || crowded(t, at->lens, target.start, target.end, node_from_index(hent_leaf(old)))))
             zloc_fit_bucket(z, t, target, 0);
     }
     building_unlock(z);
@@ -185,7 +190,7 @@ static void refit(hint_zloc_t *z, struct sp *t, const zloc_where_t *at, uint64_t
     uint64_t threshold = sub->nbuckets / 4 < 8 ? 8 : sub->nbuckets / 4;
     if (!at->parent || !count_bad(sub, random, threshold) || !building_trylock(z)) return;
     uint64_t      old    = SP_RD_ACQ(at->parent->entry[at->parent_bucket]);
-    zloc_bucket_t target = bucket_of(at->parent, at->parent_bucket, old);
+    zloc_bucket_t target = bucket_of(at->parent, at->parent_lens, at->parent_bucket, old);
     if (z->relay.kind != ZLOC_COPY && hent_is_sub(old) && hent_sub_ptr(old) == sub && !zloc_fit_running(z, &target))
         zloc_fit_bucket(z, t, target, sub->nbuckets / SP_ZLOC_BPL > SP_ZLOC_DEEPEN_CAP / 2);
     building_unlock(z);
@@ -211,10 +216,10 @@ void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const h
     if (key_proj >= top->base && ((key_proj - top->base) >> top->shift) >= top->nbuckets) { above_top(z, top, random); return; }
 
     zloc_where_t at;
-    if (!locate(top, key_proj, &at)) return;
-    if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, top, &at, obs->leaf);
+    if (!locate(top, key, 0, &at)) return;
+    if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, &at, obs->leaf);
     int bad = obs->outcome == SP_OBS_FALLBACK || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
     if (!bad) return;
     if (at.above) { if (ZLOC_ON(REFIT)) refit(z, t, &at, random); }
-    else if (ZLOC_ON(DEEPEN)) deepen(z, t, top, &at);
+    else if (ZLOC_ON(DEEPEN)) deepen(z, t, &at);
 }

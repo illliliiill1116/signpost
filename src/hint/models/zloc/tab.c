@@ -26,7 +26,7 @@ void zloc_retire_tree(zloc_tab_t *tab)
 /* bytes of a table and everything below it */
 static uint64_t tree_bytes(const zloc_tab_t *tab)
 {
-    uint64_t bytes = tab_bytes(tab->nbuckets, tab->depth);
+    uint64_t bytes = tab_bytes(tab->nbuckets, !tab->depth || tab->lens_off);
     for (uint64_t bucket = 0; bucket < tab->nbuckets; bucket++) {
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);     /* repairs CAS entries meanwhile */
         if (hent_is_sub(entry)) bytes += tree_bytes(hent_sub_ptr(entry));
