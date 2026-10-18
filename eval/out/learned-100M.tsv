@@ -14,3 +14,7 @@ y100	alex+(half)	100000000	4.88	12.608	113.88	10.675	74.01	-	-	3680
 books50	zloc+key	50000000	3.11	6.748	57.46	6.020	61.34	3.516	30.84	1598
 books50	lipp+(bulk)	KILLED: RSS above 11 GB
 books50	lipp+(insert)	50000000	1.37	2.632	33.03	2.269	31.07	-	-	8433
+# yhash: y100 with YCSB's insertorder=hashed instead of ordered -- every key k of every file -> FNVhash64(k) >> 9 | 1 (flags kept; no duplicates), same operations.
+yhash	zloc+key	100000000	3.04	6.824	79.87	6.141	65.51	3.224	29.60	3187
+yhash	alex+(bulk)	100000000	6.52	11.016	88.18	9.324	86.08	4.102	36.81	3849
+yhash	alex+(half)	100000000	4.10	11.522	107.18	9.742	83.37	-	-	3676
