@@ -120,6 +120,8 @@ typedef struct {
 /* Defer `fn(p)` until no operation that was running now can still hold `p`.
    For memory that is not a node (nodes have node_retire). The caller need not be inside an operation. */
 void ebr_retire(void *p, void (*fn)(void *));
+/* the same for `fn(val)`: a value that names memory (sp_retire's records) */
+void ebr_retire_val(uint64_t val, void (*fn)(uint64_t));
 
 extern uint64_t           ebr_epoch;
 extern __thread ebr_slot_t *ebr_my_slot;

@@ -49,7 +49,8 @@ static void free_garbage(garb_t *item)
 {
     while (item) {
         garb_t *next = item->next;
-        item->fn(item->p);
+        if (item->val_fn) item->val_fn(item->arg);
+        else item->fn((void *)(uintptr_t)item->arg);
         free(item);
         item = next;
     }
@@ -143,12 +144,8 @@ static inline void scan_tick(tl_t *local)
 /* the epoch to stamp a retirement with; an RMW, so the unlinking stores before it are released to whoever later reads the epoch */
 static inline uint64_t retire_epoch(void) { return __atomic_fetch_add(&ebr_epoch, 0, __ATOMIC_SEQ_CST); }
 
-void ebr_retire(void *p, void (*fn)(void *))
+static void retire_item(garb_t *item)
 {
-    garb_t *item = malloc(sizeof *item);
-    if (!item) mem_die("out of memory");
-    item->p  = p;
-    item->fn = fn;
     tl_t     *local  = self();
     uint64_t  epoch  = retire_epoch();
     gbucket_t *bucket = &local->garbage[epoch % 3];
@@ -161,6 +158,22 @@ void ebr_retire(void *p, void (*fn)(void *))
     bucket->head = item;
     bucket->ep   = epoch;
     scan_tick(local);
+}
+
+void ebr_retire(void *p, void (*fn)(void *))
+{
+    garb_t *item = malloc(sizeof *item);
+    if (!item) mem_die("out of memory");
+    *item = (garb_t){.arg = (uintptr_t)p, .fn = fn};
+    retire_item(item);
+}
+
+void ebr_retire_val(uint64_t val, void (*fn)(uint64_t))
+{
+    garb_t *item = malloc(sizeof *item);
+    if (!item) mem_die("out of memory");
+    *item = (garb_t){.arg = val, .val_fn = fn};
+    retire_item(item);
 }
 
 /* a bucket of an exiting thread (nodes or garbage), for whoever reclaims next */

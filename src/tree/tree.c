@@ -41,23 +41,8 @@ void sp_free(sp_t *t)
 }
 
 /* a record the tree may still read (keys in records, signpost.h): freed after the grace period */
-typedef struct {
-    uint64_t val;
-    void   (*fn)(uint64_t);
-} retired_t;
-
-static void retired_run(void *p)
-{
-    retired_t *r = p;
-    r->fn(r->val);
-    free(r);
-}
-
 void sp_retire(sp_t *t, uint64_t val, void (*free_fn)(uint64_t val))
 {
     (void)t;
-    retired_t *r = malloc(sizeof *r);
-    if (!r) abort();
-    *r = (retired_t){val, free_fn};
-    ebr_retire(r, retired_run);
+    ebr_retire_val(val, free_fn);
 }

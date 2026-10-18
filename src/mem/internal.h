@@ -9,11 +9,13 @@ typedef struct {
     uint64_t ep;       /* epoch of the nodes in this bucket */
 } limbo_t;
 
-/* anything that is not a node: a hint table, say. Records are malloc'ed, retiring is rare. */
+/* anything that is not a node: a hint table (fn(p)), or a record (val_fn(val), from sp_retire: one item an
+   update, so the value is held here and not in a block of its own) */
 typedef struct garb {
     struct garb *next;
-    void        *p;
-    void       (*fn)(void *);
+    uint64_t     arg;                  /* p or val */
+    void       (*fn)(void *);          /* one of these two is set */
+    void       (*val_fn)(uint64_t);
 } garb_t;
 
 typedef struct {
