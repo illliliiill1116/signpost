@@ -337,9 +337,8 @@ static int leaf_shift(sp_t *t, node_t **path, uint64_t *versions)
     return 0;
 }
 
-static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, uint64_t val, uint64_t *old)
+static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, node_t *cand, uint64_t val, uint64_t *old)
 {
-    if (!sp_key_valid(key)) return -1;
     node_t  *path[SP_MAX_HEIGHT];
     uint64_t versions[SP_MAX_HEIGHT];
     pool_t   pool;
@@ -348,7 +347,7 @@ static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, uint64_t va
     /* through the hint: everything an in-leaf write needs is the leaf itself */
     hint_obs_t obs;
     uint64_t   v = 0;
-    node_t    *leaf = land(t, key, &v, &obs);
+    node_t    *leaf = land_given(t, key, cand, &v, &obs);
     int        r;
     if (leaf) {
         r = leaf_put(t->kf, leaf, v, key, val, old);
@@ -382,18 +381,18 @@ static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, uint64_t va
 
 /*
  * As get_fast: the model names the leaf and the write fits in it. Anything else (no candidate, a
- * changed leaf, a full one): SLOW_PATH, and put_impl does it all again (a split lands twice; one in
- * ~SP_CAP/2 inserts). put_impl's frame (descent stacks, node pool) stays out of the common case.
+ * changed leaf, a full one): SLOW_PATH, and put_impl does it all again from the same candidate (a split
+ * lands twice; one in ~SP_CAP/2 inserts). put_impl's frame (descent stacks, node pool) stays out of the
+ * common case.
  */
-static inline __attribute__((always_inline)) int put_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, uint64_t val, uint64_t *old)
+static inline __attribute__((always_inline)) int put_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, node_t *cand, uint64_t val, uint64_t *old)
 {
 #if SP_FEAT_METER
-    (void)t; (void)kf; (void)key; (void)val; (void)old;
+    (void)t; (void)kf; (void)key; (void)cand; (void)val; (void)old;
     return SLOW_PATH;
 #else
-    if (!sp_key_valid(key)) return -1;
     uint64_t v;
-    node_t  *n = land_leaf(t, key, &v);
+    node_t  *n = land_leaf(t, key, cand, &v);
     if (!n) return SLOW_PATH;
     int r = leaf_put(kf, n, v, key, val, old);
     if (r < 0) return SLOW_PATH;
@@ -404,9 +403,11 @@ static inline __attribute__((always_inline)) int put_fast(sp_t *t, const sp_kfn_
 
 int sp_put_key(sp_t *t, sp_key_t key, uint64_t val, uint64_t *old)
 {
+    if (!sp_key_valid(key)) return -1;
     ebr_enter();
-    int r = !t->kf ? put_fast(t, NULL, key, val, old) : put_fast(t, t->kf, key, val, old);   /* 8-byte keys: a copy without key_of */
-    if (r == SLOW_PATH) r = put_impl(t, key, val, old);
+    node_t *cand = land_ask(t, key);
+    int     r    = !t->kf ? put_fast(t, NULL, key, cand, val, old) : put_fast(t, t->kf, key, cand, val, old);   /* 8-byte keys: a copy without key_of */
+    if (r == SLOW_PATH) r = put_impl(t, key, cand, val, old);
     ebr_exit();
     return r;
 }

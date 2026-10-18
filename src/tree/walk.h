@@ -112,17 +112,29 @@ down:
  */
 static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, hint_obs_t *obs);
 
-static inline node_t *land(sp_t *t, sp_key_t key, uint64_t *version_out, hint_obs_t *obs)
+/* the model's candidate for key: asked once an operation, by its fast path (land_leaf) and, if that
+   could not use it, by the general way (land_given) */
+static inline node_t *land_ask(sp_t *t, sp_key_t key)
 {
-    *obs = (hint_obs_t){.leaf = NULL, .outcome = SP_OBS_NONE};
 #if SP_FEAT_METER
     hint_loads_tl = 0;
 #endif
-    node_t *n = hint_land(&t->hint, key);
+    return hint_land(&t->hint, key);
+}
+
+/* land with candidate n, which land_ask gave */
+static inline node_t *land_given(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, hint_obs_t *obs)
+{
+    *obs = (hint_obs_t){.leaf = NULL, .outcome = SP_OBS_NONE};
 #if SP_FEAT_METER
     obs->loads = hint_loads_tl > 255 ? 255 : (uint8_t)hint_loads_tl;
 #endif
     return land_from(t, key, n, version_out, obs);
+}
+
+static inline node_t *land(sp_t *t, sp_key_t key, uint64_t *version_out, hint_obs_t *obs)
+{
+    return land_given(t, key, land_ask(t, key), version_out, obs);
 }
 
 static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, hint_obs_t *obs)
@@ -182,15 +194,15 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
 enum { LEAF_RETRY = -1, SLOW_PATH = -3 };
 
 /*
- * The common case of land, for the fast paths: the model's candidate is itself an unlocked leaf of t
- * covering key, exactly what land_from accepts with no step (a locked candidate is waited for once:
+ * The common case of land, for the fast paths: the model's candidate n (land_ask) is itself an unlocked
+ * leaf of t covering key, exactly what land_from accepts with no step (a locked candidate is waited for once:
  * on a hot leaf, YCSB A at 16 threads +7%). Returns it (version in *version_out) or NULL;
- * NULL says nothing about why, and the caller does the whole operation again through land.
+ * NULL says nothing about why, and the caller does the whole operation again through land_given (with
+ * the same candidate: a node above the leaves, which the model may name on purpose, is not asked twice).
  * Writes nothing to memory: an observation of this case is all constants (land_leaf_done).
  */
-static inline node_t *land_leaf(sp_t *t, sp_key_t key, uint64_t *version_out)
+static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out)
 {
-    node_t *n = hint_land(&t->hint, key);
     if (!n) return NULL;
     uint64_t v = vl_load(&n->ctrl);
     if (v & VL_WRITER) {            /* most locks are a quiet update or an insert: waiting once beats a descent */

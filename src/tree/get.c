@@ -23,14 +23,13 @@ static inline __attribute__((always_inline)) int leaf_get(const sp_kfn_t *kf, no
 }
 
 /* any landing: walks, descents, retries; kept out of line so that sp_get's own frame stays small */
-static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, uint64_t *val)
+static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, node_t *cand, uint64_t *val)
 {
-    if (!sp_key_valid(key)) return 0;
     node_t  *path[SP_MAX_HEIGHT];
     uint64_t versions[SP_MAX_HEIGHT];
     hint_obs_t obs;
     uint64_t v = 0, x = 0;
-    node_t  *leaf = land(t, key, &v, &obs);
+    node_t  *leaf = land_given(t, key, cand, &v, &obs);
     int      r = leaf ? leaf_get(t->kf, leaf, v, key, &x) : LEAF_RETRY;
     if (leaf && r < 0) land_failed(&obs);
     while (r < 0) {
@@ -44,19 +43,20 @@ static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, uint64_t *v
 }
 
 /*
- * The common case: the model names the leaf that covers the key (land_leaf), then the lookup and the
- * observation of a direct hit, all without a store (stores are what limits how many lookups the CPU
- * overlaps). Anything else (no candidate, a node above the leaves, a step right, a lock, a torn read):
- * SLOW_PATH, and get_impl does it all again. Not under SP_FEAT_METER, whose counters belong to land_done.
+ * The common case: the model's candidate cand is the leaf that covers the key (land_leaf), then the
+ * lookup and the observation of a direct hit, all without a store (stores are what limits how many
+ * lookups the CPU overlaps). Anything else (no candidate, a node above the leaves, a step right, a lock, a torn read):
+ * SLOW_PATH, and get_impl does it all again from the same candidate. Not under SP_FEAT_METER, whose
+ * counters belong to land_done.
  */
-static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, uint64_t *val)
+static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, node_t *cand, uint64_t *val)
 {
 #if SP_FEAT_METER
-    (void)t; (void)kf; (void)key; (void)val;
+    (void)t; (void)kf; (void)key; (void)cand; (void)val;
     return SLOW_PATH;
 #else
     uint64_t v, x = 0;
-    node_t  *n = land_leaf(t, key, &v);
+    node_t  *n = land_leaf(t, key, cand, &v);
     if (!n) return SLOW_PATH;
     int r = leaf_get(kf, n, v, key, &x);
     if (r < 0) return SLOW_PATH;
@@ -70,8 +70,9 @@ static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_
 static inline __attribute__((always_inline)) int get_valid(sp_t *t, sp_key_t key, uint64_t *val)
 {
     ebr_enter();
-    int r = !t->kf ? get_fast(t, NULL, key, val) : get_fast(t, t->kf, key, val);   /* 8-byte keys: a copy without key_of */
-    if (r == SLOW_PATH) r = get_impl(t, key, val);
+    node_t *cand = land_ask(t, key);
+    int     r    = !t->kf ? get_fast(t, NULL, key, cand, val) : get_fast(t, t->kf, key, cand, val);   /* 8-byte keys: a copy without key_of */
+    if (r == SLOW_PATH) r = get_impl(t, key, cand, val);
     ebr_exit();
     return r;
 }
