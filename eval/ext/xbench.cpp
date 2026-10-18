@@ -22,6 +22,14 @@
  * pointer to such a record, which a lookup reads, so that both sides pay for the record and its memory. A
  * scan reads no records on either side (the external scans count TIDs; signpost copies key/pointer pairs).
  * Every binary links jemalloc, as IndexResearch does.
+ *
+ * -DXB_ALEX / -DXB_LIPP: the concurrent learned indexes of GRE (ALEX+, LIPP+; GRE's src/competitor on the
+ * include path), with the same records. Learned indexes are built from sorted keys: XB_BULK=f bulk-loads
+ * the first f of load.bin (sorted) and inserts the rest one by one, and load is then the rate of those
+ * inserts (of the bulk load when f = 1). ALEX+ does not start from empty (it hangs), so it needs f > 0.
+ * LIPP+ has no range query: its E is left out (-). XB_NOE leaves E out for any index: ALEX+'s scans
+ * livelock once keys have been inserted after its bulk load (range_scan_by_size retries on a leaf lock
+ * that is never released), as ART-OLC's do on some data.
  */
 #include <chrono>
 #include <cstdint>
@@ -33,7 +41,18 @@
 #include <vector>
 #include <unistd.h>
 
-#ifdef XB_SIGNPOST
+#if defined(XB_ALEX) || defined(XB_LIPP)
+#define XB_LEARNED 1
+#include <algorithm>
+#include <atomic>
+#include <iostream>
+#include <sys/mman.h>
+#ifdef XB_ALEX
+#include "alexol/src/alex.h"
+#else
+#include "lippol/src/src/core/lipp.h"
+#endif
+#elif defined(XB_SIGNPOST)
 #include "signpost.h"
 #else
 #include "index.h"
@@ -45,6 +64,8 @@ struct idx_t {
     virtual void upd(uint64_t k, uint64_t v) = 0;
     virtual bool get(uint64_t k, uint64_t &v) = 0;
     virtual int scan(uint64_t k, int n) = 0;
+    virtual bool scans() { return true; }                                       /* has a range query */
+    virtual bool bulk(const uint64_t *, size_t) { return false; }               /* sorted bulk load */
 };
 
 struct rec_t { uint64_t key, value; };
@@ -56,7 +77,56 @@ static rec_t *rec(uint64_t k, uint64_t v)
     return r;
 }
 
-#ifdef XB_SIGNPOST
+#if XB_LEARNED
+typedef std::pair<uint64_t, uint64_t> kv_t;
+#ifdef XB_LIPP
+/* LIPP+ keeps per-thread free lists indexed by omp_get_thread_num() (GRE runs it under OpenMP); these are
+ * std::threads, so each gets its own number here (fewer than 1024 alive at once, as its arrays assume) */
+extern "C" int omp_get_thread_num(void) noexcept
+{
+    static std::atomic<int> next{0};
+    static thread_local int id = next.fetch_add(1) % 1024;
+    return id;
+}
+#endif
+struct learned_idx : idx_t {
+#ifdef XB_ALEX
+    alexol::Alex<uint64_t, uint64_t, alexol::AlexCompare, std::allocator<kv_t>, false> x;
+    learned_idx() { x.set_max_model_node_size(1 << 24); x.set_max_data_node_size(1 << 19); }   /* GRE's settings */
+    bool look(uint64_t k, uint64_t &p) { return x.get_payload(k, &p); }
+    int scan(uint64_t k, int n) override {
+        static thread_local kv_t buf[128];
+        kv_t *out = buf;
+        return x.range_scan_by_size(k, (uint32_t)n, out);
+    }
+#else
+    lippolc::LIPP<uint64_t, uint64_t> x;
+    bool look(uint64_t k, uint64_t &p) { return x.at(k, p); }
+    int scan(uint64_t, int) override { return 0; }
+    bool scans() override { return false; }
+#endif
+    void put(uint64_t k, uint64_t v) override { x.insert(k, (uint64_t)(uintptr_t)rec(k, v)); }
+    void upd(uint64_t k, uint64_t v) override { x.update(k, (uint64_t)(uintptr_t)rec(k, v)); }
+    bool get(uint64_t k, uint64_t &v) override {
+        uint64_t p;
+        if (!look(k, p)) return false;
+        const rec_t *r = (const rec_t *)(uintptr_t)p;
+        v = r->value;
+        return r->key == k;
+    }
+    bool bulk(const uint64_t *keys, size_t n) override {
+        size_t bytes = n * sizeof(kv_t);                    /* mmap'd: its pages leave the resident memory after */
+        kv_t *kv = (kv_t *)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (kv == MAP_FAILED) return false;
+        for (size_t i = 0; i < n; i++) kv[i] = {keys[i], (uint64_t)(uintptr_t)rec(keys[i], keys[i])};
+        std::sort(kv, kv + n, [](const kv_t &a, const kv_t &b) { return a.first < b.first; });
+        x.bulk_load(kv, (int)n);
+        munmap(kv, bytes);
+        return true;
+    }
+};
+static idx_t *make(const std::string &) { std::cout.rdbuf(nullptr); return new learned_idx; }   /* ALEX+ talks on cout */
+#elif defined(XB_SIGNPOST)
 struct sp_rec_idx : idx_t {                         /* the value is a pointer to a record */
     sp_t *t = sp_new(NULL, NULL);
     void put(uint64_t k, uint64_t v) override { sp_put_u64(t, k, (uint64_t)(uintptr_t)rec(k, v)); }
@@ -237,9 +307,12 @@ int main(int argc, char **argv)
     auto keys = load(dir + "/load.bin");
     double m0 = rss_mb();
     idx_t *ix = make(name);
+    double frac = getenv("XB_BULK") ? atof(getenv("XB_BULK")) : 0;   /* the share bulk-loaded (learned indexes) */
+    size_t from = 0, nbulk = (size_t)(frac * (double)keys.size());
     double t0 = now();
-    for (size_t i = 0; i < keys.size(); i++) ix->put(keys[i], keys[i]);
-    double loadm = (double)keys.size() / (now() - t0) / 1e6;
+    if (nbulk && ix->bulk(keys.data(), nbulk) && (from = nbulk) < keys.size()) t0 = now();
+    for (size_t i = from; i < keys.size(); i++) ix->put(keys[i], keys[i]);
+    double loadm = (double)(from < keys.size() ? keys.size() - from : keys.size()) / (now() - t0) / 1e6;
     double mem = rss_mb() - m0;
     size_t nkeys = keys.size();
     std::vector<uint64_t>().swap(keys);                     /* 8 bytes a key: room for the runs at 100M */
@@ -252,8 +325,11 @@ int main(int argc, char **argv)
         printf("\t%.3f", mixed(ix, qa, 1));
         for (int t : ts) printf("\t%.2f", mixed(ix, qa, t));
         size_t parts = 1 + ts.size(), per = qe.size() / parts;
-        printf("\t%.3f", scans(ix, qe, 0, per, 1));
-        for (size_t i = 0; i < ts.size(); i++) printf("\t%.2f", scans(ix, qe, per * (i + 1), i + 1 == ts.size() ? qe.size() : per * (i + 2), ts[i]));
+        if (!ix->scans() || getenv("XB_NOE")) for (size_t i = 0; i < parts; i++) printf("\t-");   /* XB_NOE: indexes whose scans livelock after inserts */
+        else {
+            printf("\t%.3f", scans(ix, qe, 0, per, 1));
+            for (size_t i = 0; i < ts.size(); i++) printf("\t%.2f", scans(ix, qe, per * (i + 1), i + 1 == ts.size() ? qe.size() : per * (i + 2), ts[i]));
+        }
         printf("\t%.0f\n", mem);
         fflush(stdout);
         return (int)(sink & 0);

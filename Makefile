@@ -208,6 +208,11 @@ build/ext/xbench-ext: eval/ext/xbench.cpp
 	@mkdir -p build/ext
 	$(CXX) -std=c++17 -O3 -march=native -Wall -I$(IDX)/test -I$(IDX)/util $< -L$(IDX)/build/test -lindexes \
 	    -Wl,-rpath,$(IDX)/build/test -lpthread -ljemalloc -ltbb -lnuma -o $@
+# learned indexes: GRE's concurrent ALEX+ and LIPP+ (github.com/gre4index/GRE, with its lippol submodule)
+GRE ?= $(HOME)/index_research/learned/GRE/src/competitor
+build/ext/xbench-alex build/ext/xbench-lipp: build/ext/xbench-%: eval/ext/xbench.cpp
+	@mkdir -p build/ext
+	$(CXX) -std=c++17 -O3 -march=native -DXB_$$(echo $* | tr a-z A-Z) -I$(GRE) $< -lpthread -ljemalloc -ltbb -o $@
 xbench-sp: build/ext/keys build/ext/xbench-ext
 	@for m in $(EXT_SP); do M=$$(echo $$m | tr a-z A-Z); \
 	    $(MAKE) --no-print-directory MODE=release BTAG=-bench-$$m EXTRA="-DSP_HINT=SP_HINT_$$M" build/release-bench-$$m/libsignpost.a > /dev/null || exit 1; \

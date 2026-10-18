@@ -1,0 +1,16 @@
+# Learned indexes (GRE's concurrent ALEX+ and LIPP+, build/ext/xbench-alex|lipp) against zloc+key, xbench --ycsb --threads 16, 2026-10-18; all rows from one boot of the machine.
+# alex+(bulk): all keys bulk-loaded (sorted; load is the bulk rate). alex+(half): half bulk-loaded, half inserted one by one (load: the inserts).
+# E (-): ALEX+'s scans livelock once keys were inserted after the bulk load, and on osm even without (XB_NOE); LIPP+ has no range query.
+# LIPP+ needs more than 11 GB at 100M (killed by the guard), so it runs at 50M; lipp+(bulk) passed 11 GB even at 50M.
+books	zloc+key	100000000	2.67	5.981	61.05	5.366	49.38	2.895	28.89	3193
+books	alex+(bulk)	100000000	4.55	9.097	88.63	8.726	77.64	3.990	34.63	3857
+osm	zloc+key	100000000	2.40	5.309	54.21	4.930	50.57	2.678	26.46	3215
+books	alex+(half)	100000000	3.90	9.261	85.38	8.399	65.79	-	-	3740
+osm	alex+(bulk)	100000000	4.05	4.749	47.62	4.559	47.38	-	-	4116
+osm	alex+(half)	100000000	2.13	4.823	50.89	4.547	48.28	-	-	4198
+y100	zloc+key	100000000	3.04	7.128	78.73	6.274	68.20	2.999	30.34	3197
+y100	alex+(bulk)	100000000	7.04	11.942	107.09	10.796	96.54	4.207	38.45	3850
+y100	alex+(half)	100000000	4.88	12.608	113.88	10.675	74.01	-	-	3680
+books50	zloc+key	50000000	3.11	6.748	57.46	6.020	61.34	3.516	30.84	1598
+books50	lipp+(bulk)	KILLED: RSS above 11 GB
+books50	lipp+(insert)	50000000	1.37	2.632	33.03	2.269	31.07	-	-	8433
