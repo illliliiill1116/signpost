@@ -283,20 +283,28 @@ static int publish_bucket(hint_zloc_t *z, zloc_fit_t *fit)
  * site do). No table can do better than the tree there, so the entry names the lowest node above the leaves
  * that covers the whole bucket, and a landing goes down from it (as many levels as it is high, instead of
  * a walk along the leaves and a descent from the root). A valid start: it covers the bucket's start.
+ * zloc_cover finds that node; a split may later leave it short of the bucket's end, and feedback finds it
+ * again (feedback.c, reraise).
  */
-static int publish_raised(hint_zloc_t *z, struct sp *t, zloc_fit_t *fit)
+node_t *zloc_cover(struct sp *t, const zloc_lens_t *lens, uint64_t start, uint64_t end)
 {
     uint8_t     buf[SP_KEY_MAX_LEN];
-    sp_key_t    from = lens_key(&fit->lens, fit->target.start, buf);
+    sp_key_t    from = lens_key(lens, start, buf);
     node_t     *n = NULL;
     hint_node_t node;
     for (unsigned level = 1; level < SP_MAX_HEIGHT; level++) {
         node_t *c = sp_node_cover(t, from, level);
         if (!c || !sp_node_read(t, c, &node) || node.level != level) break;
         n = c;
-        if (!node.next || zloc_proj_lens(&fit->lens, node.hi) >= fit->target.end) break;   /* it covers the whole bucket */
+        if (!node.next || zloc_proj_lens(lens, node.hi) >= end) break;   /* it covers the whole bucket */
     }
-    zloc_tab_t *top  = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
+    return n;
+}
+
+static int publish_raised(hint_zloc_t *z, struct sp *t, zloc_fit_t *fit)
+{
+    node_t     *n   = zloc_cover(t, &fit->lens, fit->target.start, fit->target.end);
+    zloc_tab_t *top = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
     uint64_t   *slot = n && top && lens_eq(zloc_lens(top), &fit->lens) ? find_entry(top, &fit->target) : NULL;
     if (!slot) return 0;
     uint64_t old = SP_RD_ACQ(*slot), entry = hent_make(fit->target.start, fit->target.shift, node_number(n), 0, 0);

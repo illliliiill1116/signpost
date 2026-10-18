@@ -92,6 +92,7 @@ int         build_step(zloc_build_t *build, long *budget);
 void        build_drop(zloc_build_t *build, int keep_tables);
 
 /* fit.c */
+node_t *zloc_cover(struct sp *t, const zloc_lens_t *lens, uint64_t start, uint64_t end);   /* the node a raised entry names */
 void zloc_fit_whole(hint_zloc_t *z);                                            /* start a fit of the whole tree as the relay */
 void zloc_fit_bucket(hint_zloc_t *z, struct sp *t, zloc_bucket_t target, int big);   /* deepen / refit: at once, or as the relay */
 int  zloc_fit_running(const hint_zloc_t *z, const zloc_bucket_t *target);       /* the relay is fitting that bucket */
