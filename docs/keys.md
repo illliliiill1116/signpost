@@ -217,16 +217,20 @@ neighbouring leaves apart by nothing (the leaves of one host share 20-40 bytes; 
 - strict starts: a leaf's start is its lo's projection only when that is all of lo, else one more
   (`zloc_start_lens`, `sp_key_proj_exact`). A key whose projection equals a longer lo's may be below it,
   and the entry named that leaf: a rejected landing. Rejections went from 40% to 0 (they became walks).
-- deeper lenses (zloc/tab.h): a bucket fit whose leaves start with keys longer than their projections
-  gives its table a lens of its own, at their common prefix (fit.c `choose_deeper`, a second walk). The
-  landing projects the key again there (out of line); 8-byte keys never get one. Which leaves belong to
-  a bucket is now decided by lo's projection, not the start (a run of leaves with one projection starts
-  one past it, but their keys land at it).
-Gets on the URLs: hit 8% -> 35%, walked 17% -> 35%, gave up 75% -> 30%, model loads 2.7 -> 4.6; Wikipedia
-titles: gave up 9% -> 1.5%. Cz1: URLs 0.80 -> 1.40 (nop 2.19), titles 2.09 -> 2.85-3.02 (nop 3.12-3.18);
-A1 1.23 / 2.54-2.65. An offline model of the tables (built whole from the leaves, not grown by feedback)
-puts the URLs at 59% hit, 34% walked, 7% given up with 5.3 tables read: what feedback has not grown yet.
-8-byte keys: unchanged (C1 at 100M within noise, +2 instructions a get).
+- raised entries (fit.c `publish_raised`): a deepen that finds its bucket crowded (SP_ZLOC_T leaves or
+  more) but with too few distinct starts for a table (keys that share 8 bytes past the lens' offset, as
+  the pages of one host do) names the lowest node above the leaves that covers the whole bucket. A
+  landing goes down from it: as many levels as it is high, instead of 3 steps along the leaves and a
+  descent from the root. Landings through it are left alone by feedback unless they fail. Which leaves
+  hold keys of a bucket goes by lo's projection, not the start (a run of leaves with one projection
+  starts one past it, but its keys land at it).
+Gets on the URLs: hit 6% -> 69%, gave up 77% -> 15%, 1.25 levels down a get; Wikipedia titles: hit 54%
+-> 70%, gave up 12% -> 1%. Cz1: URLs 0.80 -> 1.66-1.69 (nop 1.98), titles 2.09 -> 2.96-2.99 (nop 3.21);
+A1 1.46-1.54 / 2.59 (nop 1.77 / 2.72). 8-byte keys never raise (their starts are all distinct).
+Tried first and dropped: deeper lenses (a sub-table projecting from its leaves' own common prefix), 1.40 /
+2.85-3.02 for about 250 more lines (`zloc-deeper` rows of str-real.tsv). What is left against nop: the
+model's loads (2.8 tables a get on the URLs, 3.7 on the titles) on top of a leaf search that compares
+records (96% of the URL leaves' fences have equal heads), and through a raised entry the descent too.
 
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)

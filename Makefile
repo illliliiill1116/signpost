@@ -90,7 +90,7 @@ quick: lint-hint ablation-build
 # zloc's mechanisms (src/base/config.h) can each be turned off to measure them; every one of those builds
 # must keep compiling (part of quick). make ablation runs them: eval's landings (deterministic, a few
 # minutes), and with ABLATION_ARGS=--hw real hardware too (an hour or so).
-ZLOC_MECHS    := REPAIR DEEPEN REFIT COPY EVENTS LENS NEXT CROWDED RELAY SUBTABLES REGROW
+ZLOC_MECHS    := REPAIR DEEPEN REFIT COPY EVENTS LENS NEXT CROWDED RELAY SUBTABLES REGROW RAISE
 ABLATION_ARGS :=
 ablation-build:
 	@for m in $(ZLOC_MECHS); do \

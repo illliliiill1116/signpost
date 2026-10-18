@@ -18,7 +18,7 @@ then:
 import argparse, csv, math, os, statistics, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
-MECHS = ["REPAIR", "DEEPEN", "REFIT", "COPY", "EVENTS", "LENS", "NEXT", "CROWDED", "RELAY", "SUBTABLES", "REGROW"]
+MECHS = ["REPAIR", "DEEPEN", "REFIT", "COPY", "EVENTS", "LENS", "NEXT", "CROWDED", "RELAY", "SUBTABLES", "REGROW", "RAISE"]
 VARIANTS = ["all"] + MECHS                       # "all": every mechanism on; else the one turned off
 SCENARIOS = [("append", "pareto"), ("append", "timestamp"), ("churn", "uniform"), ("shift", "cluster"), ("window", "timestamp")]
 

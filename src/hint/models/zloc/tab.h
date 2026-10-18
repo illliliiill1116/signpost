@@ -20,15 +20,6 @@
  * The offset and the prefix (as projections: models hold no keys) live behind the top table's entries
  * and are copied with it; offset 0 is the plain sp_key_proj. When keys outside the prefix are in the tree
  * (feedback sees them in the leaf it reached), the whole tree is fitted again.
- *
- * Deeper lenses. One offset for the whole hierarchy is not enough when the keys share prefixes of every
- * length (URLs: a host, then its paths): the leaves of one site may share 30 bytes, and 8 bytes past
- * the tree's common prefix tell none of them apart. So a sub-table may have a lens of its own: when a
- * bucket is fitted (deepen, refit) and its leaves start with keys longer than the projection, the table
- * projects from their common prefix instead (fit.c). Its lens follows its entries like the top table's,
- * holds every byte before its offset, and the landing checks the key against it: a key below the prefix
- * takes `below`, one above it the last bucket. Its own sub-tables project as it does. 8-byte keys never
- * get one (their projections are all of them).
  */
 #ifndef SP_HINT_ZLOC_TAB_H
 #define SP_HINT_ZLOC_TAB_H
@@ -44,9 +35,8 @@ typedef struct zloc_tab {
     uint16_t depth;         /* 0 for the top table */
     uint16_t unit;          /* hent_unit_shift(shift): the unit of an entry's next_at */
     uint32_t bad_landings;  /* sampled bad landings since the table was built (a racy counter: hints only) */
-    uint32_t lens_off;      /* the top table: its lens' offset (0: plain projections). A sub-table: 0 if it projects
-                               as its parent does, else the offset of a lens of its own ("Deeper lenses", above) */
-    uint64_t entry[];       /* nbuckets entries (hint/entry.h), relaxed atomic words; the lens, if any, follows */
+    uint32_t lens_off;      /* the top table: its lens' offset (0: plain projections); 0 in sub-tables */
+    uint64_t entry[];       /* nbuckets entries (hint/entry.h), relaxed atomic words; a top table's lens follows */
 } zloc_tab_t;
 
 /* how a hierarchy projects keys (Lens, above): from byte `offset` on; `prefix` holds bytes [0, offset) */
@@ -98,7 +88,9 @@ static inline uint64_t zloc_proj(const zloc_tab_t *top, sp_key_t key)
  * Where a leaf starts, as a projection: the least projection whose keys are all >= the leaf's lo. That is
  * lo's projection when it is all of lo (sp_key_proj_exact: every 8-byte key), else one more: a key with
  * the same projection as a longer lo may be below it. Every entry is made from these, so a leaf it names
- * starts at or below the keys it serves (hint/entry.h), whatever the keys' lengths.
+ * starts at or below the keys it serves (hint/entry.h), whatever the keys' lengths. Which leaves hold keys
+ * of a bucket is another question, answered by lo's own projection (zloc_proj): a run of leaves whose lo
+ * all project to P starts at P + 1, but their keys land at P.
  */
 static inline uint64_t zloc_start_lens(const zloc_lens_t *lens, sp_key_t lo)
 {
@@ -107,19 +99,11 @@ static inline uint64_t zloc_start_lens(const zloc_lens_t *lens, sp_key_t lo)
     int      exact = !side && sp_key_proj_exact(lo, lens->offset);
     return p + (!exact && p != UINT64_MAX);
 }
-
-/* the lens table tab projects with: its own (the top table, a deeper lens), else the one it was reached with */
-static inline const zloc_lens_t *zloc_tab_lens(const zloc_tab_t *tab, const zloc_lens_t *parent)
-{
-    return !tab->depth || tab->lens_off ? zloc_lens(tab) : parent;
-}
-
-static node_t *zloc_land_deeper_(const zloc_tab_t *sub, sp_key_t key);
+static inline uint64_t zloc_start(const zloc_tab_t *top, sp_key_t lo) { return zloc_start_lens(zloc_lens(top), lo); }
 
 /*
  * The landing (hint_zloc_land): down the tables from tab to the leaf-pair entry for projected key
- * key_proj, and the leaf it picks. NULL outside the top table. A sub-table with a lens of its own
- * projects the key again (out of line, zloc_land_deeper_).
+ * key_proj, and the leaf it picks. NULL outside the top table.
  *
  *     top table      | b0 | b1 | b2 | b3 | ...          bucket = (key_proj - base) >> shift
  *                                 |
@@ -129,9 +113,12 @@ static node_t *zloc_land_deeper_(const zloc_tab_t *sub, sp_key_t key);
  *                                       v  leaf pair: hent_pick
  *                                     leaf
  */
-static inline __attribute__((always_inline)) node_t *zloc_land_in(const zloc_tab_t *tab, uint64_t off, uint64_t bucket,
-                                                                  uint64_t key_proj, sp_key_t key)
+static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab_t *tab, uint64_t key_proj)
 {
+    if (key_proj < tab->base) return NULL;
+    uint64_t off    = key_proj - tab->base;                 /* from the table's base */
+    uint64_t bucket = off >> tab->shift;
+    if (bucket >= tab->nbuckets) return NULL;
     for (;;) {
         HINT_TOUCH(&tab->entry[bucket]);
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);     /* acquire: a sub-table's contents were published by the CAS */
@@ -140,7 +127,6 @@ static inline __attribute__((always_inline)) node_t *zloc_land_in(const zloc_tab
         const zloc_tab_t *sub = hent_sub_ptr(entry);
         HINT_COUNT_LOAD();
         HINT_TOUCH(sub);
-        if (__builtin_expect(sub->lens_off != 0, 0)) return zloc_land_deeper_(sub, key);
         if (key_proj < sub->base) return node_from_index(hent_leaf(SP_RD(sub->below)));
         tab = sub;
         off = key_proj - tab->base;
@@ -152,34 +138,11 @@ static inline __attribute__((always_inline)) node_t *zloc_land_in(const zloc_tab
     }
 }
 
-static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab_t *tab, uint64_t key_proj, sp_key_t key)
-{
-    if (key_proj < tab->base) return NULL;
-    uint64_t off    = key_proj - tab->base;                 /* from the table's base */
-    uint64_t bucket = off >> tab->shift;
-    if (bucket >= tab->nbuckets) return NULL;
-    return zloc_land_in(tab, off, bucket, key_proj, key);
-}
-
-/* into a sub-table with a lens of its own: the key projected again, or `below` / the last bucket outside its prefix */
-static __attribute__((noinline, cold)) node_t *zloc_land_deeper_(const zloc_tab_t *sub, sp_key_t key)
-{
-    int      side;
-    uint64_t key_proj = zloc_proj_side(zloc_lens(sub), key, &side);
-    if (side < 0 || (!side && key_proj < sub->base)) return node_from_index(hent_leaf(SP_RD(sub->below)));
-    uint64_t off = key_proj - sub->base, bucket = off >> sub->shift;
-    if (side > 0 || bucket >= sub->nbuckets) {
-        bucket = sub->nbuckets - 1;
-        off    = (bucket << sub->shift) | (((uint64_t)1 << sub->shift) - 1);
-    }
-    return zloc_land_in(sub, off, bucket, key_proj, key);
-}
-
 /* a hierarchy with a lens: the whole landing out of line, so that the common one has no call in it (a call
    on a cold branch inside the inlined landing still cost 3% of a get on 8-byte keys) */
 static __attribute__((noinline, cold)) node_t *zloc_land_through_lens_(const zloc_tab_t *tab, sp_key_t key)
 {
-    return zloc_land_at(tab, zloc_proj_lens(zloc_lens(tab), key), key);
+    return zloc_land_at(tab, zloc_proj_lens(zloc_lens(tab), key));
 }
 
 #endif

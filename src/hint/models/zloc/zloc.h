@@ -86,6 +86,7 @@ typedef struct {
     uint64_t    rebuilds;       /* statistics: builds in one go (the seed) */
     uint64_t    repairs;        /* entries repaired */
     uint64_t    deepened;       /* tables grown by feedback */
+    uint64_t    raised;         /* entries raised to a node above the leaves (fit.c, publish_raised) */
     uint64_t    refits, relays;
     uint64_t    rng;            /* sampling (shared, racy: only its spread matters) */
     zloc_relay_t relay;
@@ -116,7 +117,7 @@ static inline node_t *hint_zloc_land(hint_zloc_t *z, sp_key_t key)
     HINT_COUNT_LOAD();                                      /* table header and entry share cache lines */
     HINT_TOUCH(top);
     if (__builtin_expect(top->lens_off != 0, 0)) return zloc_land_through_lens_(top, key);
-    return zloc_land_at(top, sp_key_proj(key), key);
+    return zloc_land_at(top, sp_key_proj(key));
 }
 
 void hint_zloc_stats(hint_zloc_t *z, hint_stats_t *st);   /* walks the hierarchy for its size: not for hot paths */

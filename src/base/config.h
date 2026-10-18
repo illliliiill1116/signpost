@@ -136,6 +136,7 @@
  *   RELAY      big fits and copies are spread over many operations (off: done in one go)
  *   SUBTABLES  the hierarchy (off: one flat top table)
  *   REGROW     the whole tree is fitted again each time it doubles
+ *   RAISE      a crowded bucket whose leaves the projection cannot tell apart names a node above them
  */
 #define SP_ZLOC_MECH_REPAIR    0x001
 #define SP_ZLOC_MECH_DEEPEN    0x002
@@ -148,7 +149,8 @@
 #define SP_ZLOC_MECH_RELAY     0x100
 #define SP_ZLOC_MECH_SUBTABLES 0x200
 #define SP_ZLOC_MECH_REGROW    0x400
-#define SP_ZLOC_MECH_ALL       0x7FF
+#define SP_ZLOC_MECH_RAISE     0x800
+#define SP_ZLOC_MECH_ALL       0xFFF
 #ifndef SP_ZLOC_OFF
 #define SP_ZLOC_OFF 0
 #endif

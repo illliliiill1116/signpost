@@ -70,8 +70,7 @@ zloc_tab_t *build_table(zloc_build_t *build, uint64_t base, uint64_t last, size_
     while (((span - 1) >> shift) + 1 > ((uint64_t)1 << 28)) shift++;
     uint64_t nbuckets = ((span - 1) >> shift) + 1;          /* ceil(span / 2^shift) */
 
-    const zloc_lens_t *own = !depth ? build->lens : !build->root ? build->root_lens : NULL;   /* a lens of its own (tab.h) */
-    zloc_tab_t *tab = aligned_alloc(SP_CACHE_LINE, tab_bytes(nbuckets, own != NULL));
+    zloc_tab_t *tab = aligned_alloc(SP_CACHE_LINE, tab_bytes(nbuckets, depth));
     if (!tab) return NULL;
     if (zloc_push(&build->made, &build->nmade, &build->cap_made, tab)) { free(tab); return NULL; }
     HINT_TOUCH_RANGE(tab, sizeof *tab);
@@ -81,8 +80,8 @@ zloc_tab_t *build_table(zloc_build_t *build, uint64_t base, uint64_t last, size_
     tab->depth        = (uint16_t)depth;
     tab->unit         = (uint16_t)hent_unit_shift(shift);
     tab->bad_landings = 0;
-    tab->lens_off     = own ? own->offset : 0;
-    if (own) memcpy((zloc_lens_t *)zloc_lens(tab), own, sizeof *own);
+    tab->lens_off     = depth ? 0 : build->lens->offset;
+    if (!depth) memcpy((zloc_lens_t *)zloc_lens(tab), build->lens, sizeof *build->lens);
     tab->below        = hent_make(base, shift, node_number(below), 0, 0);
     build->stack[build->nframes++] = (zloc_frame_t){.tab = tab, .bucket = 0, .from = from, .to = to};
     if (!build->root) build->root = tab;
