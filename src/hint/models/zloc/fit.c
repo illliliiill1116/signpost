@@ -143,7 +143,7 @@ static int fit_walk(zloc_fit_t *fit, struct sp *t, long *budget)
     node_t        *parent = fit->walk_node;
     size_t         nkids  = parent ? sp_node_kids(t, parent, kids, SP_CAP, &parent_node) : 0;
     uint8_t        key_buf[SP_KEY_MAX_LEN];
-    if (!nkids || parent_node.level != 1 || zloc_start_lens(&fit->lens, parent_node.lo) != fit->resume) {
+    if (!nkids || parent_node.level != 1 || zloc_proj_lens(&fit->lens, parent_node.lo) != fit->resume) {
         if (!(parent = sp_node_cover(t, lens_key(&fit->lens, fit->resume, key_buf), 1))) return -1;
         *budget -= 64;
         nkids = 0;
@@ -167,7 +167,7 @@ static int fit_walk(zloc_fit_t *fit, struct sp *t, long *budget)
             if (lo_proj <= prev) continue;                  /* out of order: read across a change (or one projection) */
             if (build_add(build, kids[i].leaf, lo_proj)) return -1;
         }
-        uint64_t hi_proj = zloc_start_lens(&fit->lens, parent_node.hi);
+        uint64_t hi_proj = zloc_proj_lens(&fit->lens, parent_node.hi);   /* (lo's projection, as above: not its start) */
         if (!parent_node.next || hi_proj >= end) return 1;
         fit->resume    = hi_proj;                           /* the next level-1 node starts where this one ends */
         fit->walk_node = parent = parent_node.next;

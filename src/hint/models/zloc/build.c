@@ -54,7 +54,10 @@ static size_t gallop(const zloc_build_t *build, uint64_t x, size_t from, size_t 
 /*
  * A table over the projected keys [base, last] (inclusive) for `count` leaf starts, its `below` entry
  * naming leaf `below`; its fences are among [from, to), fence `from` starting at or below base.
- * Allocated and pushed on the stack, not filled (build_step fills it).
+ * Allocated and pushed on the stack, not filled (build_step fills it). A sub-table starts one below its
+ * first fence (base, which lies strictly inside the parent's bucket): a run of leaves whose lo share one
+ * projection starts one past it (tab.h, zloc_start), but its keys land at it, and below the base they
+ * would get `below`, the leaf before the run.
  *
  * Geometry: SP_ZLOC_BPL buckets per leaf start, at least 8, rounded up to a power of two; the width
  * 2^shift is what spreads [base, last] over that many. Then the bucket count is what the width needs
@@ -63,6 +66,7 @@ static size_t gallop(const zloc_build_t *build, uint64_t x, size_t from, size_t 
 zloc_tab_t *build_table(zloc_build_t *build, uint64_t base, uint64_t last, size_t count, node_t *below, unsigned depth,
                         size_t from, size_t to)
 {
+    if (depth) base--;
     uint64_t span     = last - base + 1;                    /* 0: the whole 2^64 */
     uint64_t want     = (uint64_t)1 << ceil_log2(count * SP_ZLOC_BPL < 8 ? 8 : (uint64_t)count * SP_ZLOC_BPL);
     unsigned lg_span  = span ? ceil_log2(span) : 64, lg_want = ceil_log2(want);
