@@ -254,5 +254,42 @@ at or below the key, which a trie answers only after reading the lo it reached (
 on, wrong in 55%, next to the right one in 47%). HOT wins as an index on exact matches, where the key
 it reaches is the one asked for. No string model, then.
 
+**Corrected, 2026-10-19: that conclusion was wrong.** The offline structures were counted in reads and
+taken to cost what the tree's own levels cost; measured in cycles, the tree's levels are not alike. Where a
+descent's time goes (one thread, 10M keys, perf over the gets alone): an oracle that lands on the node of
+level L (0 is the leaf; the tree is 4 levels high), so that each level skipped is the difference between
+two rows (the oracle's own hash and its slot in DRAM are in every row and cancel).
+
+| a get | root (3) | level 2 | level 1 | the descent |
+|---|---|---|---|---|
+| URLs: cycles / instructions | 144 / 148 | 200 / 150 | 1333 / 605 | 1677 / 903 (nop: 2614 / 1301) |
+| titles | 71 / 127 | 245 / 146 | 859 / 305 | 1175 / 578 (nop: 1999 / 874) |
+
+The two upper levels stay in L1 and L2 (about 1 and 6 L2 fills). Level 1, right above the leaves, is
+about 1850 nodes of 2 KB, 3.7 MB: only L3 holds it, and its search is a chain of L3 lines (header, 2.5
+lines of heads, the child) that the leaf's own DRAM miss waits for; on the URLs 1.56 of its head
+compares a lookup tie and read a separator's copy (another miss, and a memcmp from byte 0): 12 L3 fills
+on the URLs, 6 on the titles. This is also why zloc loses to nop on the URLs: a raised entry lands on
+level 1, which saves only the two cheap levels (about 340 cycles), for 2.8 table loads.
+
+So the measure of a string model is whether it lands on the leaf from structures that L2 holds. A
+prototype (MEASUREMENT ONLY, not kept): a static directory of the leaves' lo, 16 entries a node,
+children implicit (entry e of level k is node e of level k-1); an entry is 8 bytes of its lo from the
+node's prefix (the common prefix of the node's first entry and the next node's), a node's 16 compared
+at once (AVX-512, two lines read side by side, no dependent probes); equal heads are decided on the
+model's own copies of the leaves' lo. About 1 MB (5 levels over 80K leaves), plus the copies (4 MB on
+the URLs, 2.2 MB on the titles), read on ties only. Every sampled landing was on the right leaf.
+
+| | nop | zloc | directory | oracle |
+|---|---|---|---|---|
+| URLs: Mops / cycles / instructions a get | 1.93 / 2614 / 1301 | 1.75 / 2860 / 1518 | 2.58 / 1959 / 988 | 2.75 / 1836 / 619 |
+| titles | 2.54 / 1999 / 874 | 2.36 / 2121 / 774 | 3.33 / 1517 / 669 | 3.28 / 1543 / 447 |
+
++34% and +31% over nop: 80% of the way to the oracle on the URLs, all of it on the titles (where the
+oracle's own DRAM slot costs as much as the directory). Fills a URL get: L2 10.6 -> 5.1, L3 15.4 -> 9.3,
+DRAM 6.3 -> 5.9 (the leaf and the record stay). Fanout 32 is the same speed with more instructions. Not
+measured yet: anything but one-thread gets on a static tree. A real model has to hold key bytes (models
+hold projections today, [D4]) and keep up with splits; its design is in docs/strdir.md.
+
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)
