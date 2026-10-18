@@ -232,5 +232,22 @@ Tried first and dropped: deeper lenses (a sub-table projecting from its leaves' 
 model's loads (2.8 tables a get on the URLs, 3.7 on the titles) on top of a leaf search that compares
 records (96% of the URL leaves' fences have equal heads), and through a raised entry the descent too.
 
+A model of its own for string keys? Measured first, 2026-10-18, one thread, 10M keys, the same gets for
+each: an oracle (MEASUREMENT ONLY, not kept: a hash of every key to its leaf, built once the tree is
+loaded; a landing is one hash and one slot read, 512 MB) against nop and zloc.
+
+| | nop | zloc | oracle |
+|---|---|---|---|
+| URLs: Mops / instructions / cycles a get | 1.90 / 1301 / 2660 | 1.75 / 1518 / 2860 | 2.76 / 619 / 1838 |
+| titles | 2.51 / 874 / 2010 | 2.36 / 774 / 2121 | 3.26 / 447 / 1559 |
+
+So a perfect landing would be worth 30-45% over the descent. But what gives it that is a hash of the
+whole key, memory in proportion to the keys: a hash index, not a hint. Offline (the leaves' lo and 20K
+gets from each tree), structures in proportion to the leaves do not come near it on this machine (96 MB of
+L3 hold the tree's internal nodes): a static directory of the leaves (a B-tree with heads from each node's
+prefix, fanout 64, about 1 MB) is 3 dependent reads and, on the URLs, a tie of heads about once a lookup,
+which is the tree's own internal levels again; a prefix hash in the style of Wormhole (every prefix of
+every leaf's lo, 8-22 MB) takes 4.4 (titles) to 5.9 (URLs) hash probes a lookup. No string model, then.
+
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)

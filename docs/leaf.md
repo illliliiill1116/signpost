@@ -70,6 +70,10 @@ at `p` once per node (`sp_key_head(key, p)`, the caller's bytes) and compares he
   nodes are 2% of the nodes; memory +4 MB at 10M string keys, unchanged for YCSB 100M). Cz1 at 10M
   (`eval/out/str-real.tsv`): URLs nop 1.99-2.05 -> 2.39-2.42, zloc 1.72-1.74 -> 1.89; Wikipedia titles
   nop 3.04-3.07 -> 3.12-3.19, zloc level; YCSB 100M (`zloc+key`) level.
+  Tried and dropped: 16-byte heads (two words, 49 separators a node). On the URLs ties fall by half
+  (offline: 1.0 -> 0.46 a lookup through a directory of the leaves) and L1 misses by 7%, but every step
+  compares two words and every node takes a second head of the key: nop's gets 1301 -> 1426
+  instructions on the URLs (cycles -2%), 874 -> 1106 on the titles (cycles +6%); sbench zloc +1-2% / -1-3%.
 
 ### P3. Narrower heads (memory)
 
