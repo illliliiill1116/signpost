@@ -396,7 +396,7 @@ static inline __attribute__((always_inline)) int put_fast(sp_t *t, const sp_kfn_
     return SLOW_PATH;
 #else
     uint64_t v;
-    node_t  *n = land_leaf(t, key, cand, &v);
+    node_t  *n = land_leaf(t, key, cand, &v, 0);
     if (!n) return SLOW_PATH;
     int r = leaf_put(kf, n, v, key, val, old);
     if (r < 0) return SLOW_PATH;

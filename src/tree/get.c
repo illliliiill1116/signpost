@@ -56,10 +56,10 @@ static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_
     return SLOW_PATH;
 #else
     uint64_t v, x = 0;
-    node_t  *n = land_leaf(t, key, cand, &v);
+    node_t  *n = land_leaf(t, key, cand, &v, kf != NULL);   /* lazy (8-byte keys: a tie is the key itself, cheap) */
     if (!n) return SLOW_PATH;
     int r = leaf_get(kf, n, v, key, &x);
-    if (r < 0) return SLOW_PATH;
+    if (r < 0 || (!r && kf && !land_leaf_covers(n, v, key))) return SLOW_PATH;   /* absent: only if the key is in n's range */
     land_leaf_done(t, key, n);
     if (r && val) *val = x;
     return r;

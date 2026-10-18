@@ -105,6 +105,11 @@ down:
  *                                       [ leaf ]
  *     rejected at once: locked, not a live node of this tree, or lo > key (the lemma's only condition)
  *
+ * Only the candidate's lo is compared with the key: a node reached from it, down or right, starts at or
+ * below the key by how it was reached (a route, or a step past a hi <= key), checked by the versions as
+ * in descend. On keys that share long prefixes the fences tie on their heads, and each compare reads a
+ * fence's bytes.
+ *
  * obs->hops counts the steps right on all levels together (at most SP_HINT_MAX_HOPS);
  * obs->level is the candidate's level, i.e. the steps down after the landing.
  *
@@ -145,9 +150,9 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
     unsigned level = SP_RD(n->level);                  /* the level the walk is on; checked below like everything else */
     if (level >= SP_MAX_HEIGHT) return NULL;           /* also SP_LEVEL_DEAD */
     obs->level = (uint8_t)level;
-    for (unsigned hops = 0;;) {
+    for (unsigned hops = 0, candidate = 1;; candidate = 0) {
         if ((v & VL_WRITER) || SP_RD(n->level) != level || SP_RD(n->owner) != t->id ||
-            node_fence_le_opt(n, v, &n->lo, key) != 1)                 /* above key, or unreadable */
+            (candidate && node_fence_le_opt(n, v, &n->lo, key) != 1))  /* above key, or unreadable */
             return NULL;
         int right = node_fence_le_opt(n, v, &n->hi, key);
         if (right < 0) return NULL;
@@ -200,8 +205,19 @@ enum { LEAF_RETRY = -1, SLOW_PATH = -3 };
  * NULL says nothing about why, and the caller does the whole operation again through land_given (with
  * the same candidate: a node above the leaves, which the model may name on purpose, is not asked twice).
  * Writes nothing to memory: an observation of this case is all constants (land_leaf_done).
+ *
+ * The heads of the fences decide lo < key < hi unless one equals the key's (keys that share long
+ * prefixes: then the fences' bytes are read). `lazy` leaves that case to the caller: a get that finds
+ * the key in the leaf needs no fences (a key the leaf holds is in its range), and one that does not
+ * checks them then (land_leaf_covers). Not lazy: the fences are compared here (a put: it may insert).
  */
-static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out)
+/* the fences of leaf n, read under v, hold key: lo <= key < hi, and v still valid (out of line: a tie of heads, or an absent key) */
+static __attribute__((noinline)) int land_leaf_covers(node_t *n, uint64_t v, sp_key_t key)
+{
+    return node_fence_le_opt(n, v, &n->lo, key) == 1 && node_fence_le_opt(n, v, &n->hi, key) == 0 && vl_valid(&n->ctrl, v);
+}
+
+static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, int lazy)
 {
     if (!n) return NULL;
     uint64_t v = vl_load(&n->ctrl);
@@ -212,12 +228,13 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
     if ((v & VL_WRITER) || SP_RD(n->level) != 0 || SP_RD(n->owner) != t->id)
         return NULL;
     uint64_t lo_head = __atomic_load_n(&n->lo.h, __ATOMIC_RELAXED), hi_head = __atomic_load_n(&n->hi.h, __ATOMIC_RELAXED);
-    if (__builtin_expect(!(lo_head < key.h && key.h < hi_head), 0) &&    /* the heads decide: lo < key < hi */
-        (node_fence_le_opt(n, v, &n->lo, key) != 1 || node_fence_le_opt(n, v, &n->hi, key) != 0))
-        return NULL;
+    if (__builtin_expect(!(lo_head < key.h && key.h < hi_head), 0)) {   /* the heads decide: lo < key < hi */
+        if (lazy ? !(lo_head <= key.h && key.h <= hi_head) : !land_leaf_covers(n, v, key)) return NULL;   /* lazy: a tie is the caller's */
+    }
     *version_out = v;
     return n;
 }
+
 
 /* the operation finished on leaf n, landed by land_leaf: the observation land_from and land_done would make */
 static inline void land_leaf_done(sp_t *t, sp_key_t key, node_t *n)
