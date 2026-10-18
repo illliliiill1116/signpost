@@ -144,6 +144,15 @@ NUL-terminated and ART-OLC requires a prefix-free set; both are properties of th
 signpost. Workloads as `bench-ycsb` (C zipf and uniform, A, E), at 10M keys. Integers keep the existing
 distributions through the `_u64` API.
 
+Real keys: `sbench --file PATH` reads one key a line (a final byte 0x01 makes the set prefix-free; lines over
+253 bytes or holding a byte 0 or 1 are dropped) and takes a uniform sample of `--n`. Two files, made by hand
+(`build/ext/str/`, not in the repository):
+- `wiki.txt`: English Wikipedia's article titles (`enwiki-latest-all-titles-in-ns0.gz`), 19.3M, mean 21 B;
+  neighbours in key order share 12 bytes on average, 70% of them at least 8.
+- `cc.txt`: the SURT keys of Common Crawl CC-MAIN-2024-33, index shards `cdx-00100` and `cdx-00101`
+  (`zcat | cut -d' ' -f1 | uniq`; one contiguous range of hosts, `com,microsoft,learn)/...` to
+  `com,mi...`), 19.7M, mean 68 B; neighbours share 37 bytes on average, all of them at least 8.
+
 ## Phases
 
 1. **Internal abstraction, integer keys only.** Done 2026-10-03: `sp_key_t` is an opaque one-word struct

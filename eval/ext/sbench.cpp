@@ -1,7 +1,7 @@
 /*
  * sbench.cpp -- signpost against external indexes on byte-string keys (eval/ext, make bench-str).
  *
- *   sbench --index NAME --dist rand|prefix|mixed --len L [--n N] [--threads 8,16] [--trace] [--lat]
+ *   sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16] [--trace] [--lat]
  *
  * The keys are generated here, from a fixed seed, so every index (one process each) sees the same keys in
  * the same order and the same operations. The generators are dataset-neutral shapes, nothing tuned to an
@@ -9,6 +9,7 @@
  *   rand    L bytes, each uniform in 1..255
  *   prefix  one shared random prefix of L/2 bytes, then L/2 random bytes (heads alike: the bytes past them decide)
  *   mixed   lengths uniform in [L/2, 3L/2], random bytes
+ * or read from a file (--file: real keys, one a line; see file_keys).
  * Bytes are never 0, because HOT's string keys are NUL-terminated, and no key is a prefix of another
  * (ART-OLC needs that; the generated set is sorted and such keys dropped). Lengths stay <= 254 (HOT).
  *
@@ -175,7 +176,51 @@ static pool_t make_keys(const std::string &dist, int L, size_t n)
         k->str[len] = 0;
         p.off.push_back(o);
     }
+    return p;
+}
 
+/* append key bytes b[0, len) to the pool */
+static void pool_add(pool_t &p, const char *b, int len)
+{
+    size_t o = p.mem.size();
+    p.mem.resize(o + ((sizeof(int32_t) + len + 1 + 3) & ~(size_t)3));
+    skey_t *k = (skey_t *)(p.mem.data() + o);
+    k->len = len;
+    memcpy(k->str, b, len);
+    k->str[len] = 0;
+    p.off.push_back(o);
+}
+
+/*
+ * --file: one key a line, as it is, plus a final byte 0x01 so that no key is a prefix of another (the order
+ * is kept: 0x01 sorts below every byte a line can hold). Lines that are empty, longer than 253 bytes, or hold
+ * a byte 0 or 1 are dropped. At most n distinct keys, a uniform sample (fixed seed) if the file has more.
+ */
+static pool_t file_keys(const std::string &path, size_t n)
+{
+    FILE *f = fopen(path.c_str(), "r");
+    if (!f) { perror(path.c_str()); exit(2); }
+    pool_t p;
+    char  *line = nullptr;
+    size_t cap = 0, dropped = 0;
+    ssize_t got;
+    while ((got = getline(&line, &cap, f)) > 0) {
+        int len = (int)got;
+        if (line[len - 1] == '\n') len--;
+        bool ok = len >= 1 && len <= 253 && !memchr(line, 0, len) && !memchr(line, 1, len);
+        if (!ok) { dropped++; continue; }
+        line[len++] = 1;
+        pool_add(p, line, len);
+    }
+    free(line);
+    fclose(f);
+    if (dropped) fprintf(stderr, "sbench: %zu lines of %s dropped\n", dropped, path.c_str());
+    return p;
+}
+
+/* the pool's keys sorted, made distinct and prefix-free, then in a random order: at most n of them */
+static pool_t finish_keys(pool_t p, size_t n)
+{
     /* prefix-free and distinct: in sorted order a key that is a prefix of others comes right before one */
     std::vector<uint64_t> s = p.off;
     std::sort(s.begin(), s.end(), [&](uint64_t a, uint64_t b) {
@@ -192,6 +237,7 @@ static pool_t make_keys(const std::string &dist, int L, size_t n)
         keep.push_back(s[i]);
     }
     for (size_t i = keep.size(); i > 1; i--) std::swap(keep[i - 1], keep[rnd() % i]);    /* insertion order */
+    if (keep.size() > n) keep.resize(n);                   /* a uniform sample of a file's keys */
     p.off.swap(keep);
     return p;
 }
@@ -293,7 +339,7 @@ static double run(const std::vector<uint64_t> &ops, size_t from, size_t to, int 
 
 int main(int argc, char **argv)
 {
-    std::string name, dist = "rand";
+    std::string name, dist = "rand", file;
     int L = 32;
     size_t N = 10000000;
     std::vector<int> ts = {8, 16};
@@ -302,16 +348,23 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--index") && i + 1 < argc) name = argv[++i];
         else if (!strcmp(argv[i], "--dist") && i + 1 < argc) dist = argv[++i];
         else if (!strcmp(argv[i], "--len") && i + 1 < argc) L = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--file") && i + 1 < argc) file = argv[++i];
         else if (!strcmp(argv[i], "--n") && i + 1 < argc) N = strtoull(argv[++i], nullptr, 10);
         else if (!strcmp(argv[i], "--trace")) trace = true;
         else if (!strcmp(argv[i], "--lat")) lat = true;
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) {
             ts.clear();
             for (char *p = argv[++i]; *p; ) { ts.push_back((int)strtol(p, &p, 10)); if (*p == ',') p++; }
-        } else { fprintf(stderr, "usage: sbench --index NAME --dist rand|prefix|mixed --len L [--n N] [--threads 8,16]\n"); return 2; }
+        } else { fprintf(stderr, "usage: sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16]\n"); return 2; }
     }
 
-    pool_t P = make_keys(dist, L, N);
+    pool_t P = finish_keys(file.empty() ? make_keys(dist, L, N) : file_keys(file, N), N);
+    if (!file.empty()) {                                    /* the TSV's dist and len: the file's name, mean length */
+        size_t bytes = 0;
+        for (size_t i = 0; i < P.size(); i++) bytes += (size_t)P.at(i)->len;
+        dist = file.substr(file.find_last_of('/') + 1);
+        L = (int)(bytes / (P.size() ? P.size() : 1));
+    }
     size_t nk = P.size(), nl = nk - nk / 20;            /* [0, nl) loaded, [nl, nk) inserted by E */
     zipf_t z(nl);
     std::vector<uint64_t> cz(N), cu(N), a(N), e(N);
