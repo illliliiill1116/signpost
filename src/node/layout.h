@@ -4,7 +4,7 @@
  * Memory layout (SP_NODE_SIZE bytes):
  *
  *     leaf:      [ header | tags[cap] (pad to 8) | heads[cap] (w bytes each) | vals[cap] ]
- *     internal:  [ header | keys[SP_ICAP] | kids[SP_ICAP] ]
+ *     internal:  [ header | keys[SP_ICAP] | heads[SP_ICAP] | kids[SP_ICAP] ]
  *
  * A leaf's head width w is the tree's: 8 bytes for a tree of 8-byte keys (its heads are its keys), and
  * SP_REC_W = 4 for a tree with key_of (docs/leaf.md P3: past the prefix, fewer bytes tell keys apart, and
@@ -12,6 +12,11 @@
  * w = SP_LW(kf) is a constant once a caller's kf is (the fast paths are compiled for each). The tags come
  * first, in the cache line the header shares (a get reads the header anyway): values first instead cost a
  * get on 8-byte keys 7%.
+ *
+ * An internal node keeps its separators whole (keys) and, beside them, each one's 8-byte head from the
+ * node's prefix length pfx on (heads): routing compares the heads, and a separator's bytes only where its
+ * head equals the key's. In a tree with key_of pfx is the common prefix of the node's fences, which every
+ * separator and every key routed through the node share (docs/leaf.md P2); trees of 8-byte keys keep 0.
  */
 #ifndef SP_NODE_LAYOUT_H
 #define SP_NODE_LAYOUT_H
@@ -37,12 +42,13 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
 #define SP_LW(kf)   ((kf) ? (unsigned)SP_REC_W : 8u)        /* the head width of a tree, from its kf */
 #define SP_CAP      SP_LEAF_CAP(8)                         /* a leaf of 8-byte keys */
 #define SP_CAP_REC  SP_LEAF_CAP(SP_REC_W)                  /* a leaf of a tree with key_of */
-#define SP_ICAP     ((SP_NODE_SIZE - SP_HDR) / (sizeof(sp_key_t) + sizeof(slot_t)))
+#define SP_ICAP     ((SP_NODE_SIZE - SP_HDR) / (sizeof(sp_key_t) + sizeof(uint64_t) + sizeof(slot_t)))
 #define SP_MIN_(a, b) ((a) < (b) ? (a) : (b))
 #define SP_MAX_(a, b) ((a) > (b) ? (a) : (b))
 #define SP_CAP_MAX  SP_MAX_(SP_CAP, SP_CAP_REC)                    /* the most entries a leaf can hold */
 #define SP_MINCAP   SP_MIN_(SP_MIN_(SP_CAP, SP_CAP_REC), SP_ICAP)  /* the fewest any node can */
-#define SP_KIDS_OFF  (SP_ICAP * sizeof(sp_key_t))                           /* internal, from body */
+#define SP_IHEADS_OFF (SP_ICAP * sizeof(sp_key_t))                          /* internal, from body */
+#define SP_KIDS_OFF   (SP_IHEADS_OFF + SP_ICAP * sizeof(uint64_t))           /* internal, from body */
 
 /*
  * Upper bound on tree height, derived, never configured.
@@ -86,6 +92,7 @@ static inline uint64_t *node_tags(node_t *n, unsigned w) { (void)w; return n->bo
 static inline void     *node_heads_w(node_t *n, unsigned w) { return (char *)n->body + SP_LEAF_HEADS_OFF(w); }
 static inline uint64_t *node_heads(node_t *n) { return node_heads_w(n, 8); }   /* a leaf of 8-byte keys */
 static inline sp_key_t *node_ikeys(node_t *n) { return (sp_key_t *)n->body; }
+static inline uint64_t *node_iheads(node_t *n) { return (uint64_t *)((char *)n->body + SP_IHEADS_OFF); }
 /* a leaf's values (w-byte heads; the tree's kf), an internal node's children, or whichever n has */
 static inline slot_t   *node_vals_w(node_t *n, unsigned w) { return (slot_t *)((char *)n->body + SP_LEAF_VALS_OFF(w)); }
 static inline slot_t   *node_vals(node_t *n, const sp_kfn_t *kf) { return node_vals_w(n, SP_LW(kf)); }

@@ -60,9 +60,16 @@ at `p` once per node (`sp_key_head(key, p)`, the caller's bytes) and compares he
   the measured fill). An **unlink** (only of an emptied leaf, del.c) widens the left neighbour, so its `p` can
   only shrink, and the bytes in front of the old heads are the prefix itself: heads are shifted, nothing read.
 - With P1 the fences are short, so `p` is usually set by the bytes that really discriminate.
-- Internal nodes get the same: their keys (16 bytes: head + pointer|length) take their head at the node's
-  `p`, so routing compares heads where today it compares owned copies byte by byte. Internal nodes are 2% of
-  the nodes, so this is for speed only.
+- Internal nodes get the same, done 2026-10-18: beside each whole separator (16 bytes, kept for the
+  hint API and for ties) an 8-byte head from the node's `p` on (node/layout.h), `p` the common prefix of
+  its fences, taken again for both halves at every internal split (no record reads: separators are
+  owned). Routing compares heads, and a separator's bytes only where its head equals the key's. Before,
+  the heads were from byte 0, and on keys that share long prefixes every step of the binary search
+  compared owned copies: on Common Crawl URLs 96% of neighbouring level-1 separators had one head, and
+  memcmp in routing was 28% of nop's instructions per get. 62 separators a node instead of 83 (internal
+  nodes are 2% of the nodes; memory +4 MB at 10M string keys, unchanged for YCSB 100M). Cz1 at 10M
+  (`eval/out/str-real.tsv`): URLs nop 1.99-2.05 -> 2.39-2.42, zloc 1.72-1.74 -> 1.89; Wikipedia titles
+  nop 3.04-3.07 -> 3.12-3.19, zloc level; YCSB 100M (`zloc+key`) level.
 
 ### P3. Narrower heads (memory)
 
@@ -102,8 +109,8 @@ or the heads behind the hint API) and keep projections of their own (zloc's lens
 
 ## Checks and tests
 
-`sp_check`: every leaf's `p` is at most the common prefix of its fences (0 for trees of 8-byte keys and
-for internal nodes); every head equals the key's bytes from
+`sp_check`: every node's `p` is at most the common prefix of its fences (0 for trees of 8-byte keys);
+every internal head equals its separator's bytes from `p`; every head equals the key's bytes from
 `p` (through `key_of`); P1 separators lie strictly above the left leaf's last key and at or below the right
 leaf's first. Tests: `t_bytes` (prefixes, equal heads, lengths 1 and 255) runs as is; new cases for a leaf
 whose `p` grows at a split and shrinks at an unlink; tsan with concurrent splits and readers (`quick`).

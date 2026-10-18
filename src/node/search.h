@@ -104,16 +104,22 @@ static inline int node_leaf_holds(node_t *n, uint32_t pos, sp_key_t key, const s
            sp_key_eq(node_leaf_key(kf, key.h, node_vals(n, kf)[pos].val), key);
 }
 
+/*
+ * Internal nodes compare a key covered by the node (it shares the node's prefix) with separator i by
+ * their heads at pfx (layout.h), and through the whole separator only where those are equal.
+ */
+
 /* internal: index of the last separator <= key (keys[0] is the node's own lo, so a covered key has one) */
 static inline uint32_t node_route(node_t *n, sp_key_t key)
 {
     const sp_key_t *seps = node_ikeys(n);
+    const uint64_t *heads = node_iheads(n), key_head = sp_key_head(key, n->pfx);
     uint32_t lo = 0, hi = n->num;          /* first index with seps[i] > key */
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH(&seps[mid], sizeof *seps);
-        if (sp_key_le(seps[mid], key)) lo = mid + 1;
-        else                           hi = mid;
+        SP_TOUCH(&heads[mid], sizeof *heads);
+        if (heads[mid] != key_head ? heads[mid] < key_head : sp_key_le(seps[mid], key)) lo = mid + 1;
+        else                                                                            hi = mid;
     }
     return lo ? lo - 1 : 0;
 }
@@ -122,11 +128,12 @@ static inline uint32_t node_route(node_t *n, sp_key_t key)
 static inline uint32_t node_inner_lower_bound(node_t *n, sp_key_t key)
 {
     const sp_key_t *seps = node_ikeys(n);
+    const uint64_t *heads = node_iheads(n), key_head = sp_key_head(key, n->pfx);
     uint32_t lo = 0, hi = n->num;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        if (sp_key_lt(seps[mid], key)) lo = mid + 1;
-        else                           hi = mid;
+        if (heads[mid] != key_head ? heads[mid] < key_head : sp_key_lt(seps[mid], key)) lo = mid + 1;
+        else                                                                           hi = mid;
     }
     return lo;
 }
@@ -261,24 +268,34 @@ static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, s
 }
 
 /*
- * Internal: index of the last separator <= key, or SP_RESTART. A separator whose head equals the key's
- * and that is longer than 8 bytes is compared byte by byte, after validating v.
+ * Internal: index of the last separator <= key, or SP_RESTART. Heads first; a separator whose head equals
+ * the key's is read whole, and one longer than 8 bytes whose first 8 equal the key's too is compared byte
+ * by byte, after validating v. (A torn pfx gives wrong heads, never a bad read: v fails.)
  */
+static __attribute__((noinline)) int node_route_tie_(node_t *n, uint64_t v, uint32_t mid, sp_key_t key, int *validated)
+{
+    sp_key_t sep = sp_key_rd(node_ikeys(n)[mid]);
+    if (sp_key_cmp_needs_bytes(sep, key) && !*validated) {   /* its bytes are read below: the pointer must be good */
+        if (!vl_valid(&n->ctrl, v)) return -1;
+        *validated = 1;
+    }
+    return sp_key_le(sep, key);
+}
+
 static inline uint32_t node_route_opt(node_t *n, uint64_t v, sp_key_t key)
 {
-    sp_key_t *seps = node_ikeys(n);
-    uint32_t  lo = 0, hi = node_clamp_inum(SP_RD(n->num));
-    int       validated = 0;
+    const uint64_t *heads    = node_iheads(n);
+    const uint64_t  key_head = sp_key_head(key, SP_RD(n->pfx));
+    uint32_t        lo = 0, hi = node_clamp_inum(SP_RD(n->num));
+    int             validated = 0;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH(&seps[mid], sizeof *seps);
-        sp_key_t sep = sp_key_rd(seps[mid]);
-        if (sp_key_cmp_needs_bytes(sep, key) && !validated) {   /* its bytes are read below: the pointer must be good */
-            if (!vl_valid(&n->ctrl, v)) return SP_RESTART;
-            validated = 1;
-        }
-        if (sp_key_le(sep, key)) lo = mid + 1;
-        else                     hi = mid;
+        SP_TOUCH(&heads[mid], sizeof *heads);
+        uint64_t head = SP_RD(heads[mid]);
+        int      le   = head != key_head ? head < key_head : node_route_tie_(n, v, mid, key, &validated);
+        if (le < 0) return SP_RESTART;
+        if (le) lo = mid + 1;
+        else    hi = mid;
     }
     return lo ? lo - 1 : 0;
 }

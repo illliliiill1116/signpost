@@ -21,8 +21,10 @@ static inline void node_shift_right(node_t *n, unsigned width, uint32_t pos, uin
         });
     } else {
         sp_key_t *seps = node_ikeys(n);
+        uint64_t *heads = node_iheads(n);
         for (uint32_t i = num; i > pos; i--) {
             sp_key_wr(seps[i], seps[i - 1]);
+            SP_WR(heads[i], heads[i - 1]);
             SP_WR_REL(slots[i].val, slots[i - 1].val);
         }
     }
@@ -45,8 +47,10 @@ static inline void node_shift_left(node_t *n, unsigned width, uint32_t pos, uint
         });
     } else {
         sp_key_t *seps = node_ikeys(n);
+        uint64_t *heads = node_iheads(n);
         for (uint32_t i = pos; i + 1 < num; i++) {
             sp_key_wr(seps[i], seps[i + 1]);
+            SP_WR(heads[i], heads[i + 1]);
             SP_WR_REL(slots[i].val, slots[i + 1].val);
         }
     }
@@ -70,9 +74,11 @@ static inline void node_insert_at(node_t *n, uint32_t pos, sp_key_t key, slot_t 
         node_hd_set(n, width, pos, node_hkey(key, kf ? n->pfx : 0, width));
     } else {
         SP_TOUCH_PAR(node_ikeys(n) + pos, (n->num - pos + 1) * sizeof(sp_key_t));
+        SP_TOUCH_PAR(node_iheads(n) + pos, (n->num - pos + 1) * sizeof(uint64_t));
         SP_TOUCH_PAR(node_slots_w(n, width) + pos, (n->num - pos + 1) * sizeof(slot_t));
         node_shift_right(n, width, pos, n->num);
         sp_key_wr(node_ikeys(n)[pos], key);
+        SP_WR(node_iheads(n)[pos], sp_key_head(key, n->pfx));
     }
     SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: the record behind a value is visible to its readers */
     SP_WR(n->num, n->num + 1);
@@ -95,7 +101,8 @@ static inline void node_remove_at(node_t *n, uint32_t pos, const sp_kfn_t *kf)
 /*
  * Move entries [from, num) of src into the empty, private node dst on the same level (the data half of a
  * split). dst is unpublished (but see node_init), filled word by word; src only shrinks, which readers see
- * through num. Internal keys move with their copies (no new owner, no copy).
+ * through num. Internal keys move with their copies (no new owner, no copy) and their heads, taken at
+ * src's pfx (the caller sets the halves' prefixes: node_inner_heads_at).
  */
 static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const sp_kfn_t *kf)
 {
@@ -120,15 +127,31 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
         node_tags_copy(dst, src, width, from, count);
     } else {
         sp_key_t *src_seps = node_ikeys(src), *dst_seps = node_ikeys(dst);
+        uint64_t *src_heads = node_iheads(src), *dst_heads = node_iheads(dst);
         SP_TOUCH_PAR(src_seps + from, count * sizeof(sp_key_t));
         SP_TOUCH_PAR(dst_seps, count * sizeof(sp_key_t));
+        SP_TOUCH_PAR(src_heads + from, count * sizeof(uint64_t));
+        SP_TOUCH_PAR(dst_heads, count * sizeof(uint64_t));
         for (uint32_t i = 0; i < count; i++) {
             sp_key_wr(dst_seps[i], src_seps[from + i]);
+            SP_WR(dst_heads[i], src_heads[from + i]);
             SP_WR_REL(dst_slots[i].val, src_slots[from + i].val);
         }
+        SP_WR(dst->pfx, src->pfx);
     }
     SP_WR(dst->num, count);
     SP_WR(src->num, from);
+}
+
+/* internal, locked or private: its prefix length becomes p (at most its fences' common prefix), its heads taken again there */
+static inline void node_inner_heads_at(node_t *n, unsigned p)
+{
+    const sp_key_t *seps  = node_ikeys(n);
+    uint64_t       *heads = node_iheads(n);
+    SP_TOUCH_PAR(seps, n->num * sizeof(sp_key_t));
+    SP_TOUCH_PAR(heads, n->num * sizeof(uint64_t));
+    SP_WR(n->pfx, (uint16_t)p);
+    for (uint32_t i = 0; i < n->num; i++) SP_WR(heads[i], sp_key_head(seps[i], p));
 }
 
 /* leaf, locked or private: entries [from, from + count) into the caller's arrays (heads, values, tags) */

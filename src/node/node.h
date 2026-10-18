@@ -62,7 +62,7 @@ typedef struct node {
     sp_key_t     lo;      /* sp_key_rd / sp_key_wr */
     sp_key_t     hi;
     uint16_t     num;     /* entries in use */
-    uint16_t     pfx;     /* leaf of a tree with key_of: where its heads start, <= the common prefix of lo and hi; else 0 */
+    uint16_t     pfx;     /* a tree with key_of: where the node's heads start, <= the common prefix of lo and hi; else 0 */
     uint16_t     level;   /* 0 = leaf; SP_LEVEL_DEAD once unlinked */
     uint16_t     owner;   /* id of the owning index: node memory is shared and reused */
     uint64_t     body[];

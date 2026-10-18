@@ -58,7 +58,8 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
             st->nodes[l]++;
             if (n->level != l)       FAIL("level %u: node has level field %u", l, n->level);
             if (n->owner != t->id)   FAIL("level %u: wrong owner %u", l, n->owner);
-            if (l && n->pfx)          FAIL("level %u: internal node with a prefix length", l);
+            if (l && n->pfx > (t->kf ? (unsigned)sp_key_cpl(n->lo, n->hi) : 0))
+                FAIL("level %u: prefix length %u, its fences share only %u bytes", l, n->pfx, (unsigned)sp_key_cpl(n->lo, n->hi));
             if (n->num > node_cap(n, t->kf)) FAIL("level %u: num %u > CAP", l, n->num);
             if (n->next ? !sp_key_eq(n->hi, n->next->lo) : !sp_key_eq(n->hi, SP_KEY_MAX))
                 FAIL("level %u: fence chain broken at lo=%llu hi=%llu", l, K(n->lo), K(n->hi));
@@ -89,6 +90,8 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
                 if (n->num == 0 || !sp_key_eq(k[0], n->lo)) FAIL("level %u: internal node must start with its own lo", l);
                 for (uint32_t i = 0; i < n->num; i++) {
                     own(&owned, &nowned, &capowned, k[i]);
+                    if (node_iheads(n)[i] != sp_key_head(k[i], n->pfx))
+                        FAIL("level %u: head of separator %llu is not its bytes from %u", l, K(k[i]), n->pfx);
                     if (!sp_key_le(n->lo, k[i]) || !sp_key_lt(k[i], n->hi))
                         FAIL("level %u: key %llu outside [%llu,%llu)", l, K(k[i]), K(n->lo), K(n->hi));
                     if (i && !sp_key_lt(k[i - 1], k[i])) FAIL("level %u: keys not strictly ascending at %u", l, i);

@@ -97,6 +97,9 @@ static inline void split_into(sp_t *t, node_t *n, node_t *sibling, uint32_t mid)
         SP_WR(sibling->pfx, (uint16_t)pfx);                                  /* the heads it was given */
         if (node_leaf_wants_heads(sibling, right_common)) node_leaf_heads_at(sibling, t->kf, right_common);
         if (node_leaf_wants_heads(n, left_common))        node_leaf_heads_at(n, t->kf, left_common);
+    } else if (n->level && t->kf) {   /* an internal node's heads start at its fences' common prefix (layout.h) */
+        node_inner_heads_at(n, (unsigned)sp_key_cpl(n->lo, n->hi));
+        node_inner_heads_at(sibling, (unsigned)sp_key_cpl(sibling->lo, sibling->hi));
     }
     SP_WR_REL(n->next, sibling);      /* the sibling is fully built; a reader finding it sees it locked */
 }
@@ -316,6 +319,7 @@ static int leaf_shift(sp_t *t, node_t **path, uint64_t *versions)
         sp_key_wr(lower->hi, sep);
         sp_key_wr(upper->lo, key_own(sep));
         sp_key_wr(node_ikeys(parent)[sep_slot], key_own(sep));
+        SP_WR(node_iheads(parent)[sep_slot], sp_key_head(sep, parent->pfx));
         key_retire(old_hi);
         key_retire(old_lo);
         key_retire(old_sep);
