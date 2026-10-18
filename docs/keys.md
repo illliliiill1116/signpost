@@ -192,5 +192,14 @@ distributions through the `_u64` API.
 3. **Leaf layout**: docs/leaf.md (shortest separators, a prefix per leaf, 4-byte heads for trees with
    records). Done 2026-10-03.
 
+`bench-str` again on 2026-10-18 (after phase 3, the tags, and the shorter get path; every index rerun,
+`eval/out/str.tsv`; zloc against the best of ART, HOT and FB+-tree in each column):
+- `rand` / `mixed`, every length: gets Cz1 1.03-1.13x, A1 1.11-1.21x, E1 1.9-2.2x; load 0.79-0.92x
+  (ART loads fastest); C16 and A16 0.85-1.27x (16 threads, the noisiest columns).
+- `prefix`: gets 0.87-0.93x (HOT and FB+-tree), A1 0.98-1.06x, E1 1.9x, load level with FB+-tree;
+  against zloc with the lens alone (`str-lens.tsv`, 32 B): load 1.16 -> 2.62, A1 2.29 -> 3.61, E1 1.29 ->
+  2.59, Cz1 4.08 -> 4.32.
+- memory: 26-45 MB above HOT, the smallest (3-5 B a key), 8-13% below zloc on 2026-10-03.
+
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)
