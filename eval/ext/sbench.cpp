@@ -2,6 +2,7 @@
  * sbench.cpp -- signpost against external indexes on byte-string keys (eval/ext, make bench-str).
  *
  *   sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16] [--trace] [--lat]
+ *          [--retire]
  *
  * The keys are generated here, from a fixed seed, so every index (one process each) sees the same keys in
  * the same order and the same operations. The generators are dataset-neutral shapes, nothing tuned to an
@@ -24,6 +25,10 @@
  * KVPair<String, uint64_t>); signpost's key_of returns the record's bytes. A get reads the record's value.
  * An update installs a new record and, on both sides, leaks the old one (IndexResearch does no reclamation;
  * signpost would hand it to sp_retire). A scan counts results and reads no records.
+ *
+ * --retire: signpost's updates hand the record they replaced to sp_retire, which frees it after the grace
+ * period, as a program using it must; the other indexes still leak (they have no reclamation of their own).
+ * What that costs shows in A, the only runs with updates.
  *
  * --lat: also times every operation of the load and of the first C run (one thread) with the TSC (as
  * eval/bench.c --lat) and prints, to stderr, p50 / p99 / p99.9 / p99.99 in ns and the slowest in us: a
@@ -85,10 +90,16 @@ static sp_key_ref key_of(uint64_t val, void *)
     const srec_t *r = (const srec_t *)(uintptr_t)val;
     return {r->str, (size_t)r->len};
 }
+static bool retire;
+static void free_rec(uint64_t val) { free((void *)(uintptr_t)val); }
 struct sp_str_idx : idx_t {
     sp_t *t = sp_new(key_of, nullptr);
     void put(const skey_t *k, uint64_t v) override { sp_put(t, k->str, k->len, (uint64_t)(uintptr_t)rec(k->str, k->len, v), nullptr); }
-    void upd(const skey_t *k, uint64_t v) override { put(k, v); }
+    void upd(const skey_t *k, uint64_t v) override {
+        if (!retire) { put(k, v); return; }
+        uint64_t old = 0;
+        if (sp_put(t, k->str, k->len, (uint64_t)(uintptr_t)rec(k->str, k->len, v), &old) == 0) sp_retire(t, old, free_rec);
+    }
     bool get(const skey_t *k, uint64_t &v) override {
         uint64_t p;
         if (sp_get(t, k->str, k->len, &p) != 1) return false;
@@ -352,10 +363,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--n") && i + 1 < argc) N = strtoull(argv[++i], nullptr, 10);
         else if (!strcmp(argv[i], "--trace")) trace = true;
         else if (!strcmp(argv[i], "--lat")) lat = true;
+        else if (!strcmp(argv[i], "--retire")) {
+#ifdef XB_SIGNPOST
+            retire = true;
+#endif
+        }
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) {
             ts.clear();
             for (char *p = argv[++i]; *p; ) { ts.push_back((int)strtol(p, &p, 10)); if (*p == ',') p++; }
-        } else { fprintf(stderr, "usage: sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16]\n"); return 2; }
+        } else { fprintf(stderr, "usage: sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16] [--retire]\n"); return 2; }
     }
 
     pool_t P = finish_keys(file.empty() ? make_keys(dist, L, N) : file_keys(file, N), N);
