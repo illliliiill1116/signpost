@@ -99,10 +99,20 @@ static void duty(hint_zloc_t *z, struct sp *t)
  * repair: the entry at `at`, which served the key, recomputed from the leaf the operation really ended on.
  * That leaf either holds the bucket's start (it becomes the pair's leaf, its right neighbour the next), or
  * starts inside the bucket (it becomes the next).
+ *
+ * Not when the key went to the entry's `next` and walked on from it: that next starts at or below the key
+ * and is inside the bucket, so the entry is not stale, the bucket just holds more leaves than a pair names
+ * (fewer than SP_ZLOC_T: no deepen). Rewriting the next to the leaf of each such key only moved the walk to
+ * the others, a node read and a store on the table every time (on Wikipedia titles 10% of instructions).
  */
-static void repair(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_where_t *at, node_t *leaf)
+static void repair(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_where_t *at, const hint_obs_t *obs,
+                   uint64_t key_proj)
 {
     zloc_tab_t *tab = at->tab;
+    uint64_t    held = SP_RD(tab->entry[at->bucket]);
+    if (obs->outcome == SP_OBS_WALKED && hent_next_at(held) && ((key_proj - at->start) >> tab->unit) >= hent_next_at(held))
+        return;
+    node_t     *leaf = obs->leaf;
     hint_node_t ended;
     if (!sp_node_read(t, leaf, &ended) || ended.level != 0) return;   /* changed since the operation: the next one repairs */
     HINT_TOUCH(&tab->entry[at->bucket]);
@@ -236,7 +246,7 @@ void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const h
         if (!at.above && ZLOC_ON(RAISE) && random % 16 == 0) reraise(z, t, top, &at);   /* its node, found again now and then */
         return;
     }
-    if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, top, &at, obs->leaf);
+    if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, top, &at, obs, key_proj);
     int bad = obs->outcome == SP_OBS_FALLBACK || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
     if (!bad) return;
     if (at.above) { if (ZLOC_ON(REFIT)) refit(z, t, &at, random); }
