@@ -185,6 +185,28 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
   and setcc are the same in both paths. Below 5%, A/B results do not add up: the L1 prefetcher's DRAM
   fills move between 0.7 and 2.7 per get from one binary to the next (code placement trains it). Next:
   IBS on native Linux (per-instruction load latency), which WSL does not expose.
+- **Tried: the slot by interpolation, not kept (2026-10-18; branch `exp/leaf-interp`).** ALEX+ (GRE's,
+  `eval/out/learned-100M.tsv`) gets YCSB C one-thread 60% faster than `zloc+key` on smooth keys (books,
+  YCSB's hashed or ordered keys), with 1.4 DRAM fills per get against 3.0. A cache model of the get
+  (`eval/cache.h`, LRU, one category per line) put 1.35 of zloc's L3 misses per get on the tags, which
+  every get reads whole (4 lines). So a leaf kept a bound `ierr`: the most any entry is from its guess
+  `(head - lo head) * num / (hi head - lo head)`, plus one per insert or removal (a guess moves by at most
+  one), computed again at a split, shift or unlink, or when it outgrew three lines. A get read the heads in
+  `[guess - ierr - 2, guess + ierr + 2]` instead of the tags. Offline, at 100M, that was 1.74 head lines
+  per get on hashed keys and 2.5 on books against 4.2 lines now. Measured (one thread, C1 and load
+  against main): hashed keys C1 6.92 -> 6.00, load 3.03 -> 2.58; books 6.01 -> 5.12, 2.63 -> 2.30; osm
+  4.85 -> 4.56; 8-byte keys C1 8.28 -> 6.23. A branch-free count in the window and a forced inline (the
+  larger search had left the get's path, +130 instructions per get) brought hashed C1 only to 5.65.
+  perf: DRAM fills per get 2.99 -> 2.86, cycles 726 -> 907. Two reasons:
+  - The tags cost almost nothing in DRAM. They follow the header, and the adjacent-line prefetcher brings
+    them in with it; the cache model has no prefetcher, so it overcounted them. It is good for lines that
+    are far apart (hint entries, records), not for lines next to each other in one node.
+  - The window lengthened the chain. The tags' address is the node's, so they load beside the header;
+    the window waits for the header's fences and count, then the guess (a division). The bounds also
+    drifted to 8-20 between refits (exact: about 6), so a window was 2-3 lines, and keeping them cost
+    load 12-15%.
+  What remains of ALEX+'s lead is the chain and the code per get (its data node goes from model to key
+  slot by one multiply-add, with no tag compare), not the lines a leaf reads.
 - **3d. P2 in internal nodes,** only if routing still shows in the profile after 3b.
 
 ## Decisions
