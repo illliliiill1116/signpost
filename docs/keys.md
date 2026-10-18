@@ -247,7 +247,12 @@ gets from each tree), structures in proportion to the leaves do not come near it
 L3 hold the tree's internal nodes): a static directory of the leaves (a B-tree with heads from each node's
 prefix, fanout 64, about 1 MB) is 3 dependent reads and, on the URLs, a tie of heads about once a lookup,
 which is the tree's own internal levels again; a prefix hash in the style of Wormhole (every prefix of
-every leaf's lo, 8-22 MB) takes 4.4 (titles) to 5.9 (URLs) hash probes a lookup. No string model, then.
+every leaf's lo, 8-22 MB) takes 4.4 (titles) to 5.9 (URLs) hash probes a lookup; and a HOT of the
+leaves' lo (a Patricia trie of their bits packed into compound nodes, HOT's 32 entries at most, about 1
+MB) is 4.9 node reads, and finds the leaf only 45% of the time on both: the leaf is found by the last lo
+at or below the key, which a trie answers only after reading the lo it reached (a leaf that a hint lands
+on, wrong in 55%, next to the right one in 47%). HOT wins as an index on exact matches, where the key
+it reaches is the one asked for. No string model, then.
 
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)
