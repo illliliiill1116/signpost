@@ -69,7 +69,8 @@ node_t *mem_node_at(size_t i);      /* i-th node ever carved (any state), NULL i
  * which makes number 0 (chunk 0, slot 0) unused, free to mean "no node".
  *   node_index(n)        n must be a node from node_alloc (anything else is a caller bug)
  *   node_from_index(i)   i may be ANY value, garbage included: a number that names no
- *                        node gives NULL. It may name a node that is free or dead.
+ *                        node gives NULL. It may name a node that is free or dead, or
+ *                        one not carved yet (zeros). Only once a node was allocated.
  */
 #define MEM_CHUNK_BYTES  ((size_t)1 << 21)   /* 2 MB: one huge page (SP_FEAT_HUGEPAGE) */
 #define MEM_CHUNK_NODES  (MEM_CHUNK_BYTES / SP_NODE_SIZE)
@@ -95,9 +96,11 @@ static inline uint32_t node_index(const node_t *n)
 
 static inline node_t *node_from_index(uint64_t i)
 {
-    /* chunks are consecutive, so number i is at mem_base + i * SP_NODE_SIZE: no load of mem_chunks[]
-       on the way from a hint entry to its node */
-    if (i % MEM_CHUNK_NODES == 0 || i >= __atomic_load_n(&mem_nchunks, __ATOMIC_ACQUIRE) * MEM_CHUNK_NODES) return NULL;
+    /* chunks are consecutive, so number i is at mem_base + i * SP_NODE_SIZE: no load of mem_chunks[] on the
+       way from a hint entry to its node. Any number below 2^SP_ARENA_BITS is in the reserved range, which is
+       readable whole (arena.c): a chunk not carved yet reads as zeros, a node no tree owns, so the number need
+       not be checked against mem_nchunks. */
+    if (i % MEM_CHUNK_NODES == 0 || i >= (uint64_t)1 << SP_ARENA_BITS) return NULL;
     return (node_t *)(mem_base + i * SP_NODE_SIZE);
 }
 

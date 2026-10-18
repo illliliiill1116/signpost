@@ -77,7 +77,8 @@ zloc_tab_t *build_table(zloc_build_t *build, uint64_t base, uint64_t last, size_
     tab->base         = base;
     tab->nbuckets     = nbuckets;
     tab->shift        = shift;
-    tab->depth        = depth;
+    tab->depth        = (uint16_t)depth;
+    tab->unit         = (uint16_t)hent_unit_shift(shift);
     tab->bad_landings = 0;
     tab->lens_off     = depth ? 0 : build->lens->offset;
     if (!depth) memcpy((zloc_lens_t *)zloc_lens(tab), build->lens, sizeof *build->lens);

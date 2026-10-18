@@ -69,11 +69,11 @@ static inline uint64_t hent_make(uint64_t bucket_start, unsigned shift, uint32_t
     return (uint64_t)leaf | (uint64_t)next << HENT_IDX_BITS | next_at << (2 * HENT_IDX_BITS);
 }
 
-/* the node number a leaf-pair entry gives projected key key_proj, inside its bucket that starts at bucket_start */
-static inline uint32_t hent_pick(uint64_t bucket_start, unsigned shift, uint64_t entry, uint64_t key_proj)
+/* the node number a leaf-pair entry gives a key `units` past its bucket's start (units of 2^hent_unit_shift) */
+static inline uint32_t hent_pick(uint64_t entry, uint64_t units)
 {
     uint64_t next_at = hent_next_at(entry);
-    return next_at && ((key_proj - bucket_start) >> hent_unit_shift(shift)) >= next_at ? hent_next(entry) : hent_leaf(entry);
+    return next_at && units >= next_at ? hent_next(entry) : hent_leaf(entry);
 }
 
 

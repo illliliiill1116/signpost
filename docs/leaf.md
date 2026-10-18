@@ -223,6 +223,13 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
   8.24; load unchanged. Not kept: AVX-512 tag compares (one per 64 tags, the masks in registers): -13
   instructions, +0.7% on top, within noise, and not on every x86. EBR's locked store (a relaxed one saves
   5 instructions and no cycles) and the stack protector (no change) are not where the time goes.
+  Then zloc's lookup, 46 instructions on the way to a candidate: the offset into the bucket is the low
+  `shift` bits of the offset from the table's base (it was the bucket's start computed again, and the unit
+  of `next_at` worked out each time: now a table field), and `node_from_index` checks a number against
+  2^SP_ARENA_BITS, a constant, not against `mem_nchunks` (the whole range is mapped readable, so a number
+  past the last chunk reads as zeros, a node no tree owns). 305 -> 296 instructions; C1 yhash +1%, books
+  6.07 -> 6.44, osm +0.6% (3 runs each; within the noise on yhash and osm). The rest of the lookup is the
+  table's own checks (no table, a lens, below base, past the last bucket) and the entry's decoding.
 - **3d. P2 in internal nodes,** only if routing still shows in the profile after 3b.
 
 ## Decisions

@@ -18,7 +18,8 @@ char         *mem_base;                                   /* set before the firs
 
 static size_t live;                                       /* atomic */
 
-/* the address range of every chunk there can be, once; pages are only backed when touched */
+/* the address range of every chunk there can be, once; pages are only backed when touched. Readable whole,
+   chunks not carved yet included (they read as zeros): node_from_index relies on it */
 static void reserve(void)
 {
     size_t bytes = MEM_CHUNK_MAX * MEM_CHUNK_BYTES;

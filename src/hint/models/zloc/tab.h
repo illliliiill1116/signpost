@@ -32,7 +32,8 @@ typedef struct zloc_tab {
     uint64_t nbuckets;
     uint64_t below;         /* sub-tables: the entry for keys below base (a leaf, never a pointer) */
     unsigned shift;         /* every bucket is 2^shift projected keys wide */
-    unsigned depth;         /* 0 for the top table */
+    uint16_t depth;         /* 0 for the top table */
+    uint16_t unit;          /* hent_unit_shift(shift): the unit of an entry's next_at */
     uint32_t bad_landings;  /* sampled bad landings since the table was built (a racy counter: hints only) */
     uint32_t lens_off;      /* the top table: its lens' offset (0: plain projections); 0 in sub-tables */
     uint64_t entry[];       /* nbuckets entries (hint/entry.h), relaxed atomic words; a top table's lens follows */
@@ -98,20 +99,25 @@ static inline uint64_t zloc_proj(const zloc_tab_t *top, sp_key_t key)
 static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab_t *tab, uint64_t key_proj)
 {
     if (key_proj < tab->base) return NULL;
-    uint64_t bucket = (key_proj - tab->base) >> tab->shift;
+    uint64_t off    = key_proj - tab->base;                 /* from the table's base */
+    uint64_t bucket = off >> tab->shift;
     if (bucket >= tab->nbuckets) return NULL;
     for (;;) {
         HINT_TOUCH(&tab->entry[bucket]);
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);     /* acquire: a sub-table's contents were published by the CAS */
-        if (!hent_is_sub(entry))
-            return node_from_index(hent_pick(zloc_bucket_start(tab, bucket), tab->shift, entry, key_proj));
+        if (__builtin_expect(!hent_is_sub(entry), 1))      /* off's low shift bits: the offset into the bucket */
+            return node_from_index(hent_pick(entry, (off & (((uint64_t)1 << tab->shift) - 1)) >> tab->unit));
         const zloc_tab_t *sub = hent_sub_ptr(entry);
         HINT_COUNT_LOAD();
         HINT_TOUCH(sub);
         if (key_proj < sub->base) return node_from_index(hent_leaf(SP_RD(sub->below)));
         tab = sub;
-        bucket = (key_proj - tab->base) >> tab->shift;
-        if (bucket >= tab->nbuckets) bucket = tab->nbuckets - 1;   /* above the fitted range: the last bucket */
+        off = key_proj - tab->base;
+        bucket = off >> tab->shift;
+        if (bucket >= tab->nbuckets) {                      /* above the fitted range: the last bucket's end */
+            bucket = tab->nbuckets - 1;
+            off    = (bucket << tab->shift) | (((uint64_t)1 << tab->shift) - 1);
+        }
     }
 }
 

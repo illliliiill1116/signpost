@@ -67,7 +67,12 @@ static void test_index(void)
     CHECK(node_from_index(~0ull) == NULL && node_from_index((uint64_t)1 << 40) == NULL, "garbage");
     mem_stats_t st;
     mem_stats(&st);
-    CHECK(node_from_index((uint64_t)mem_nchunks * MEM_CHUNK_NODES + 1) == NULL, "first number past the last chunk");
+    {   /* past the last chunk, inside the reserved range: readable, all zeros (a node no tree owns) */
+        node_t *past = node_from_index((uint64_t)mem_nchunks * MEM_CHUNK_NODES + 1);
+        CHECK(past && past->owner == 0 && past->level == 0 && past->ctrl == 0, "first number past the last chunk");
+        CHECK(node_from_index(((uint64_t)1 << SP_ARENA_BITS) - 1) != NULL, "the last number of the range");
+        CHECK(node_from_index((uint64_t)1 << SP_ARENA_BITS) == NULL, "past the range");
+    }
 
     /* every carved node is reachable by number, and mem_node_at agrees */
     for (size_t i = 0; i < st.carved; i += 13) {
