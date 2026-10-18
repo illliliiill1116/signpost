@@ -197,8 +197,11 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, uint64_t *version_out)
         vl_wait(&n->ctrl);
         v = vl_load(&n->ctrl);
     }
-    if ((v & VL_WRITER) || SP_RD(n->level) != 0 || SP_RD(n->owner) != t->id ||
-        node_fence_le_opt(n, v, &n->lo, key) != 1 || node_fence_le_opt(n, v, &n->hi, key) != 0)
+    if ((v & VL_WRITER) || SP_RD(n->level) != 0 || SP_RD(n->owner) != t->id)
+        return NULL;
+    uint64_t lo_head = __atomic_load_n(&n->lo.h, __ATOMIC_RELAXED), hi_head = __atomic_load_n(&n->hi.h, __ATOMIC_RELAXED);
+    if (__builtin_expect(!(lo_head < key.h && key.h < hi_head), 0) &&    /* the heads decide: lo < key < hi */
+        (node_fence_le_opt(n, v, &n->lo, key) != 1 || node_fence_le_opt(n, v, &n->hi, key) != 0))
         return NULL;
     *version_out = v;
     return n;

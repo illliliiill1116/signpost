@@ -157,13 +157,6 @@ static inline __attribute__((always_inline)) int node_leaf_tie_rec_(node_t *n, u
     return node_record_eq_(kf, val, key);
 }
 
-/* leaf: whether entry pos (head equal to key's) holds key; reads the record, so validates v first (-1: restart) */
-static inline int node_leaf_tie_opt(node_t *n, uint64_t v, uint32_t pos, sp_key_t key, const sp_kfn_t *kf)
-{
-    if (__builtin_expect(!kf, 1)) return 1;                 /* 8-byte keys: equal heads, equal keys */
-    return node_leaf_tie_rec_(n, v, pos, key, kf);
-}
-
 /* equal heads in a leaf of keys in records: whole keys, after validating (out of line) */
 static __attribute__((noinline)) uint32_t node_leaf_lb_rec_(node_t *n, uint64_t v, uint32_t num, sp_key_t key, uint64_t key_head, const sp_kfn_t *kf, uint32_t lo)
 {
@@ -183,8 +176,8 @@ static inline uint32_t node_leaf_lower_bound_opt(node_t *n, uint64_t v, uint32_t
 }
 
 /*
- * Position of `key` among the num entries of a leaf, num if it is absent, or SP_RESTART. Not an
- * insertion point: an insert needs node_leaf_lower_bound.
+ * The first entry at or after `from` whose tag and head are key's, num if none: node_leaf_find_opt's
+ * search (the heads only; for keys in records, equal heads still need the record).
  *
  *     tags      | 3a | 91 | 07 | 91 | c4 | 91 | ...      the key's tag: 91
  *     matches     0    1    0    1    0    1   ...      one bit per entry, made without a branch
@@ -195,7 +188,7 @@ static inline uint32_t node_leaf_lower_bound_opt(node_t *n, uint64_t v, uint32_t
  * with an exact zero-byte test on tags ^ (the tag in every byte), then a multiply that gathers the top
  * bit of each byte into one byte.
  */
-static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf)
+static inline __attribute__((always_inline)) uint32_t node_leaf_heads_find_(node_t *n, uint32_t num, sp_key_t key, const sp_kfn_t *kf, uint32_t from)
 {
     enum { GROUPS_MAX = (SP_CAP_MAX + 63) / 64 };           /* 64-entry groups, one mask word each */
     const unsigned  width     = SP_LW(kf);
@@ -229,19 +222,42 @@ static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, s
         matches[i / 8] |= byte_mask << (8 * (i % 8));
     }
 #endif
-    for (uint32_t group = 0; group < groups && 64 * group < num; group++) {
+    for (uint32_t group = from / 64; group < groups && 64 * group < num; group++) {
         uint64_t match = matches[group];
         if (num - 64 * group < 64) match &= ((uint64_t)1 << (num - 64 * group)) - 1;   /* not past num */
+        if (from > 64 * group) match &= ~(uint64_t)0 << (from - 64 * group);           /* not before from */
         for (; match; match &= match - 1) {                 /* each set bit, lowest first */
             uint32_t pos = 64 * group + (uint32_t)__builtin_ctzll(match);
             SP_TOUCH((char *)node_heads_w(n, width) + pos * width, width);
-            if (node_hd(n, width, pos) != key_head) continue;
-            int tie = node_leaf_tie_opt(n, v, pos, key, kf);
-            if (tie < 0) return SP_RESTART;
-            if (tie) return pos;
+            if (node_hd(n, width, pos) == key_head) return pos;
         }
     }
     return num;
+}
+
+/* equal heads, another key (rare): the next entries with the key's head, their records compared */
+static __attribute__((noinline)) uint32_t node_leaf_find_more_(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf, uint32_t pos)
+{
+    for (pos = node_leaf_heads_find_(n, num, key, kf, pos); pos < num; pos = node_leaf_heads_find_(n, num, key, kf, pos + 1)) {
+        int tie = node_leaf_tie_rec_(n, v, pos, key, kf);
+        if (tie) return tie < 0 ? SP_RESTART : pos;
+    }
+    return num;
+}
+
+/*
+ * Position of `key` among the num entries of a leaf, num if it is absent, or SP_RESTART. Not an
+ * insertion point: an insert needs node_leaf_lower_bound. The record of the first equal head is
+ * compared here, outside the search: fewer registers are live across key_of, so fewer are spilled
+ * (a get's instructions are what limits how many gets the CPU overlaps).
+ */
+static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf)
+{
+    uint32_t pos = node_leaf_heads_find_(n, num, key, kf, 0);
+    if (!kf || pos >= num) return pos;                       /* 8-byte keys: equal heads, equal keys */
+    int tie = node_leaf_tie_rec_(n, v, pos, key, kf);
+    if (tie) return tie < 0 ? SP_RESTART : pos;
+    return node_leaf_find_more_(n, v, num, key, kf, pos + 1);
 }
 
 /*

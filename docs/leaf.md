@@ -207,6 +207,22 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
     load 12-15%.
   What remains of ALEX+'s lead is the chain and the code per get (its data node goes from model to key
   slot by one multiply-add, with no tag compare), not the lines a leaf reads.
+- **Done: fewer instructions per get (2026-10-18).** A get's instructions cost cycles even though it waits on
+  DRAM: the CPU overlaps the misses of consecutive gets only while both fit in its reorder window. Measured
+  (yhash, `zloc+key`, C1 one thread, 343 instructions and 730 cycles per get): 64 independent adds per get
+  cost 110 cycles (-13%), 128 cost 360 (-32%), far more than the adds themselves. A ptrace single-stepper
+  that counts every executed instruction put them at: xbench's get 36, `sp_get` 23, the frame and EBR 50,
+  the zloc lookup 47, the landing's checks 35, tags and heads 73, the record 27, the rest 25. Four cuts,
+  all portable, 343 -> 305 instructions, 738 -> 703 cycles:
+  - the landing decides lo < key < hi from the fences' heads (the full compare only when one is equal);
+  - the leaf search returns the first equal head and the record is compared after it, so fewer registers
+    are live (and spilled) across `key_of`; another key with the same head goes out of line;
+  - zloc's feedback passes a bad landing's observation by value, so a direct hit builds none in memory;
+  - `sp_get` checks the key once (`sp_get_key` and `get_fast` checked it again).
+  C1 (4 runs): hashed keys 6.88 -> 7.20 (+4.6%), books 5.93 -> 6.25, osm 5.14 -> 5.38, 8-byte keys 7.97 ->
+  8.24; load unchanged. Not kept: AVX-512 tag compares (one per 64 tags, the masks in registers): -13
+  instructions, +0.7% on top, within noise, and not on every x86. EBR's locked store (a relaxed one saves
+  5 instructions and no cycles) and the stack protector (no change) are not where the time goes.
 - **3d. P2 in internal nodes,** only if routing still shows in the profile after 3b.
 
 ## Decisions

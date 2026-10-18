@@ -55,7 +55,6 @@ static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_
     (void)t; (void)kf; (void)key; (void)val;
     return SLOW_PATH;
 #else
-    if (!sp_key_valid(key)) return 0;
     uint64_t v, x = 0;
     node_t  *n = land_leaf(t, key, &v);
     if (!n) return SLOW_PATH;
@@ -67,7 +66,8 @@ static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_
 #endif
 }
 
-int sp_get_key(sp_t *t, sp_key_t key, uint64_t *val)
+/* a valid key (callers check it) */
+static inline __attribute__((always_inline)) int get_valid(sp_t *t, sp_key_t key, uint64_t *val)
 {
     ebr_enter();
     int r = !t->kf ? get_fast(t, NULL, key, val) : get_fast(t, t->kf, key, val);   /* 8-byte keys: a copy without key_of */
@@ -76,10 +76,11 @@ int sp_get_key(sp_t *t, sp_key_t key, uint64_t *val)
     return r;
 }
 
-int sp_get_u64(sp_t *t, uint64_t key, uint64_t *val) { return sp_get_key(t, sp_key_from_u64(key), val); }
+int sp_get_key(sp_t *t, sp_key_t key, uint64_t *val) { return sp_key_valid(key) ? get_valid(t, key, val) : 0; }
+int sp_get_u64(sp_t *t, uint64_t key, uint64_t *val) { return get_valid(t, sp_key_from_u64(key), val); }
 
 int sp_get(sp_t *t, const void *key, size_t len, uint64_t *val)
 {
     if (len < 1 || len > SP_KEY_MAX_LEN || !sp_key_ptr_ok(key) || (!t->kf && len != 8)) return -1;
-    return sp_get_key(t, sp_key_from_bytes(key, len), val);
+    return get_valid(t, sp_key_from_bytes(key, len), val);      /* len 1..max and a good pointer: a valid key */
 }

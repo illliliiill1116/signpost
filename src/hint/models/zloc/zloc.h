@@ -126,12 +126,19 @@ void hint_zloc_on_unlink(hint_zloc_t *z, const hint_unlink_t *ev);
 void hint_zloc_on_shift(hint_zloc_t *z, const hint_shift_t *ev);
 void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const hint_obs_t *obs);
 
+/* the observation by value: nothing of the caller's obs escapes, so it never has to be in memory */
+static __attribute__((noinline)) void hint_zloc_feedback_by_(hint_zloc_t *z, struct sp *t, sp_key_t key, node_t *leaf,
+                                                             uint8_t outcome, uint8_t hops, uint8_t level, uint8_t loads)
+{
+    hint_obs_t obs = {.leaf = leaf, .outcome = outcome, .hops = hops, .level = level, .loads = loads};
+    hint_zloc_feedback_slow(z, t, key, &obs);
+}
+
 /* the common case, a direct hit with nothing to do, returns at once; anything else goes to feedback.c */
 static inline void hint_zloc_feedback(hint_zloc_t *z, struct sp *t, sp_key_t key, const hint_obs_t *obs)
 {
     if (__builtin_expect(obs->outcome == SP_OBS_HIT && !obs->level && !SP_RD(z->duty), 1)) return;
-    hint_obs_t copy = *obs;                                 /* only a copy escapes: the caller's obs can live in registers */
-    hint_zloc_feedback_slow(z, t, key, &copy);
+    hint_zloc_feedback_by_(z, t, key, obs->leaf, obs->outcome, obs->hops, obs->level, obs->loads);
 }
 
 /*
