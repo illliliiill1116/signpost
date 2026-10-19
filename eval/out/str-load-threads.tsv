@@ -63,3 +63,8 @@ lt	dist	len	index	keys	load	Cz1	Cu1	C16	A1	A16	E1	E16	MB
 16	wiki.txt	21	nop	9500000	13.04	3.242	2.329	36.94	2.766	28.44	1.594	15.85	587
 16	wiki.txt	21	zloc	9500000	15.99	3.613	2.638	39.52	3.181	34.35	1.679	17.82	594
 # art at lt=16 on cc printed no E16 or MB (its run ended early, not by the timeout)
+# run 3, cc at lt=16 only, nop and zloc interleaved: the 17% of runs 1-2 was noise. Load-only builds, five rounds:
+# nop 9.25 10.04 9.19 10.17 9.92 (mean 9.71), zloc 9.83 10.16 8.95 10.34 9.31 (9.72); the full sbench, three rounds:
+# nop 9.79 8.77 8.93 (9.16), zloc 8.61 8.94 10.05 (9.20). Rounds at 16 threads (SMT) differ by up to 15%.
+# Counted in zloc at lt=16 (an instrumented build): of 9.0M segment landings, 7.8k found the version odd or changed;
+# 348 of 154k slot inserts and 185 of 82k redirects missed the segment's lock; refits 3.5k, as at lt=1.
