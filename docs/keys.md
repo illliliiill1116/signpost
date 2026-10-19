@@ -125,7 +125,9 @@ be tuning to a dataset), the interface gives models what they need to learn thei
   to `sp_node_cover` to search by projection (replaces zloc's cast of a projection back to a key).
 
 Rules: a key handle given to a model is valid only during the call; persistent model state holds
-projections, never key handles. Event structs carry fences as handles valid during the callback.
+projections or copies of key bytes, never key handles (a handle points into the tree's memory, which may
+be freed; bytes the model copied are its own: zloc's segments, docs/strdir.md). Event structs carry fences
+as handles valid during the callback.
 
 ## Lengths **[D1]**
 
@@ -288,8 +290,11 @@ the URLs, 2.2 MB on the titles), read on ties only. Every sampled landing was on
 +34% and +31% over nop: 80% of the way to the oracle on the URLs, all of it on the titles (where the
 oracle's own DRAM slot costs as much as the directory). Fills a URL get: L2 10.6 -> 5.1, L3 15.4 -> 9.3,
 DRAM 6.3 -> 5.9 (the leaf and the record stay). Fanout 32 is the same speed with more instructions. Not
-measured yet: anything but one-thread gets on a static tree. A real model has to hold key bytes (models
-hold projections today, [D4]) and keep up with splits; the design (a segment entry in zloc, where many leaves start at one projection) is in docs/strdir.md.
+measured yet: anything but one-thread gets on a static tree. A real model has to hold key bytes ([D4] now
+allows copies) and keep up with splits: done as a segment entry in zloc, where many leaves start at one
+projection (docs/strdir.md, with the measurements). sbench, 10M keys: URLs Cz1 2.25 -> 2.99 Mops (HOT
+2.66), C16 26 -> 32-34, A1 1.86 -> 2.30; titles Cz1 3.12 -> 3.64-3.70 (HOT 3.30), A1 2.66 -> 3.13-3.20;
+8-byte keys, SOSD and synthetic strings make no segment and stay level.
 
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)

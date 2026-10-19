@@ -26,7 +26,11 @@
  *     the key space is two levels down;
  *   - a sub-table has a `below` entry for the keys of the parent bucket below its base (they belong to the
  *     leaf the bucket started in); keys above its last bucket take that last bucket. The top table has
- *     neither: outside its range there is no candidate.
+ *     neither: outside its range there is no candidate;
+ *   - a bucket whose leaves start at one projection (no table can tell them apart: the pages of one site,
+ *     titles that begin alike) gets a segment instead (seg.h): a small directory of its leaves that compares
+ *     the key's bytes against copies of their lo, and lands on the leaf. Keys of 8 bytes never make one (their
+ *     starts are all distinct).
  *
  * Every entry only ever needs to name a leaf whose lo <= the bucket's start, so the hierarchy, like any
  * table model, can be stale or wrong without affecting results (valid-start lemma, hint.h).
@@ -41,6 +45,8 @@
  *     a leaf splits / is unlinked     rewrite the entries it moved   events.c (under the tree's locks)
  *     a landing walked or failed      repair the entry               feedback.c
  *       ... in a crowded bucket       deepen: a table of its own     feedback.c -> fit.c
+ *           ... not apart             deepen: a segment              feedback.c -> fit.c
+ *       ... through a stale segment   fit its bucket again           feedback.c -> fit.c
  *       ... above a sub-table         refit the sub-table            feedback.c -> fit.c
  *       ... above the top table       copy relay: more buckets       feedback.c -> copy.c
  *       ... outside the lens          fit the whole tree again       feedback.c -> fit.c
@@ -55,7 +61,10 @@
  *   relay.h     the state of a relay and of the tables it builds
  *   internal.h  what the files below share
  *   tab.c       freeing, retiring and sizing the hierarchy
+ *   seg.h       a segment: a bucket's directory compared by key bytes, its landing
+ *   seg.c       segments built from a bucket's fit, the landing, and the changes events make to them
  *   events.c    on_split / on_unlink / on_shift: under the tree's locks, a bounded rewrite of leaf-pair entries
+ *               and segment slots
  *   feedback.c  repair, deepen and refit from bad landings, sampling, and the duty of sampled operations
  *   fit.c       the fit relay: a table fitted to the leaves of a range (the whole tree, or one bucket)
  *   build.c     tables built from a list of fences, a bucket at a time (the fit relay's last phase)

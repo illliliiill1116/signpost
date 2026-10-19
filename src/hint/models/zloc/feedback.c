@@ -26,7 +26,9 @@
  *   above / outside the lens  keys above the top table start a copy relay (copy.c); keys outside the
  *            lens' prefix, or a top table far too wide for the leaves, a whole-tree fit (fit.c).
  *   segment  a deepen that finds the bucket's leaves crowded but not apart (some start at one projection)
- *            makes the bucket a segment instead of a table (fit.c, publish_segment; seg.h).
+ *            makes the bucket a segment instead of a table (fit.c, publish_segment; seg.h). A segment that
+ *            missed a change (stale: a full node, a busy lock) is fitted again by the next landing through it
+ *            that was not a hit; one with bad landings (2+ steps, or gave up), once enough of them came.
  *   duty     while a relay or the seed is pending, one sampled operation in SP_ZLOC_RELAY_EVERY takes
  *            z->building and does a step.
  */
@@ -192,6 +194,22 @@ static void deepen(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_whe
     building_unlock(z);
 }
 
+/* a landing through the segment entry `entry` at `at` that was not a hit: fit its bucket again if it is stale, or bad enough */
+static void refit_segment(hint_zloc_t *z, struct sp *t, const zloc_where_t *at, uint64_t entry, const hint_obs_t *obs,
+                          uint64_t random)
+{
+    zloc_seg_t *seg = hent_sub_ptr(entry);
+    int bad = obs->outcome == SP_OBS_FALLBACK || obs->outcome == SP_OBS_REJECTED || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
+    if (!SP_RD(seg->stale) && !(bad && count_bad(at->tab, random, 8))) return;
+    if (!building_trylock(z)) return;
+    zloc_bucket_t target = bucket_of(at->tab, at->bucket, entry);
+    if (z->relay.kind != ZLOC_COPY && !zloc_fit_running(z, &target) && SP_RD_ACQ(at->tab->entry[at->bucket]) == entry) {
+        SP_WR(seg->stale, 0);                               /* one try per change it missed: a fit that cannot publish is not retried at once */
+        zloc_fit_bucket(z, t, target, 0);
+    }
+    building_unlock(z);
+}
+
 /*
  * refit: the key is above the fitted range of the sub-table at `at` (it has grown at the end). Once enough
  * of these came, it is fitted again to the leaves of its parent bucket, at once if they are few, else by relay.
@@ -229,6 +247,11 @@ void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const h
 
     zloc_where_t at;
     if (!locate(top, key_proj, &at)) return;
+    uint64_t served = SP_RD_ACQ(at.tab->entry[at.bucket]);
+    if (hent_is_seg(served)) {                              /* a segment (locate stops at one) */
+        if (ZLOC_ON(SEGMENT)) refit_segment(z, t, &at, served, obs, random);
+        return;
+    }
     if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, top, &at, obs, key_proj);
     int bad = obs->outcome == SP_OBS_FALLBACK || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
     if (!bad) return;

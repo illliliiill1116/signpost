@@ -81,7 +81,7 @@ static void check_seg(sp_t *t, const zloc_seg_t *seg, uint64_t first, int claim,
             sp_key_t r = seg_route(seg, slot);
             if (slot) CHECK(sp_key_lt(prev, r), "segment at %llx: route keys out of order at slot %llu", (unsigned long long)first, (unsigned long long)slot);
             else      CHECK(zloc_proj(g_top, r) <= first, "segment at %llx: its first route key is above it", (unsigned long long)first);
-            CHECK(seg->head[node][i] == sp_key_head(r, seg->pfx[node]), "segment at %llx: slot %llu's head", (unsigned long long)first,
+            CHECK(seg->heads[node][i] == sp_key_head(r, seg->pfx[node]), "segment at %llx: slot %llu's head", (unsigned long long)first,
                   (unsigned long long)slot);
             prev = r;
             c->slots++;
@@ -100,7 +100,7 @@ static void check_seg(sp_t *t, const zloc_seg_t *seg, uint64_t first, int claim,
         for (uint32_t j = 0; j < seg->nodes[k]; j++)
             for (uint32_t i = 0; i < ZLOC_SEG_F && (uint64_t)j * ZLOC_SEG_F + i < seg->nodes[k - 1]; i++) {
                 uint64_t e = (uint64_t)j * ZLOC_SEG_F + i, node = seg->first_node[k] + j;
-                CHECK(seg->head[node][i] == sp_key_head(seg_route(seg, (e << (4 * (k - 1))) * ZLOC_SEG_F), seg->pfx[node]),
+                CHECK(seg->heads[node][i] == sp_key_head(seg_route(seg, (e << (4 * (k - 1))) * ZLOC_SEG_F), seg->pfx[node]),
                       "segment at %llx: level %u entry %llu's head", (unsigned long long)first, k, (unsigned long long)e);
             }
 }
@@ -260,7 +260,15 @@ static void test_segments(uint64_t *s)
     census_t c = check_model(t, LIVE, 1, "segments");
     CHECK(c.segs > 0 && h->segments > 0, "segments: none made for leaves that share their starts");
     CHECK(c.slots > (size_t)h->leaves / 2, "segments: %zu slots for %llu leaves", c.slots, (unsigned long long)h->leaves);
-    for (; n < 2 * N; n++) sp_put(t, rec[n].b, rec[n].len, (uint64_t)(uintptr_t)&rec[n], NULL);   /* splits inside them */
+    SP_WR(h->frozen, 1);                                    /* splits inside them, the events alone: every slot still a valid start */
+    for (; n < 3 * N / 2; n++) sp_put(t, rec[n].b, rec[n].len, (uint64_t)(uintptr_t)&rec[n], NULL);
+    check_model(t, STARTS, 1, "segment events");
+    SP_WR(h->frozen, 0);
+    uint64_t refitted = h->segments;
+    for (; n < 2 * N; n++) {                                /* with feedback: stale segments are fitted again */
+        sp_put(t, rec[n].b, rec[n].len, (uint64_t)(uintptr_t)&rec[n], NULL);
+        sp_get(t, rec[rnd(s) % n].b, rec[rnd(s) % n].len, NULL);
+    }
     for (size_t i = 0; i < 4 * N; i++) {
         const lrec_t *r = &rec[rnd(s) % n];
         uint64_t v;
@@ -268,11 +276,63 @@ static void test_segments(uint64_t *s)
                     !memcmp(((const lrec_t *)(uintptr_t)v)->b, r->b, r->len));
     }
     CHECK(missed == 0, "segments: %zu lookups missed", missed);
+    CHECK(h->segments > refitted, "segments: none fitted again after %zu more keys", (size_t)N);
     check_model(t, LIVE, 1, "segments grown");
+    for (size_t i = 0; i < N; i++) {                        /* deletes: unlinked leaves, their slots redirected */
+        const lrec_t *r = &rec[rnd(s) % n];
+        sp_del(t, r->b, r->len, NULL);
+        sp_get(t, rec[rnd(s) % n].b, rec[rnd(s) % n].len, NULL);
+    }
+    check_model(t, ANY, 0, "segment deletes");
     char err[200];
     CHECK(sp_check(t, NULL, err, sizeof err) == 0, "%s", err);
     sp_free(t);
     free(rec);
+}
+
+/*
+ * Segments under threads: every thread inserts its share of a few sites' pages (the splits land in the same
+ * segments at once, so their try-locks and seqlocks are contended) and looks up what it inserted, and what the
+ * others did, while segments are fitted again. Every lookup of a key known inserted must find it (the tsan
+ * build checks the races).
+ */
+enum { CS_THREADS = 4, CS_SITES = 40, CS_PER = 30000 };
+typedef struct { sp_t *t; lrec_t *rec; size_t done[CS_THREADS]; } cseg_t;
+
+static void cseg_run(void *arg, int idx)
+{
+    cseg_t  *c = arg;
+    uint64_t s = 0x5EED + (uint64_t)idx;
+    for (size_t i = 0; i < CS_PER; i++) {
+        lrec_t *r = &c->rec[(size_t)idx * CS_PER + i];
+        sp_put(c->t, r->b, r->len, (uint64_t)(uintptr_t)r, NULL);
+        __atomic_store_n(&c->done[idx], i + 1, __ATOMIC_RELEASE);
+        const lrec_t *q = &c->rec[(size_t)idx * CS_PER + rnd(&s) % (i + 1)];   /* one of its own: inserted */
+        uint64_t v;
+        CHECK(sp_get(c->t, q->b, q->len, &v) == 1, "segments, threads: an inserted key was not found");
+        int other = (int)(rnd(&s) % CS_THREADS);
+        size_t upto = __atomic_load_n(&c->done[other], __ATOMIC_ACQUIRE);
+        if (upto) {
+            q = &c->rec[(size_t)other * CS_PER + rnd(&s) % upto];
+            CHECK(sp_get(c->t, q->b, q->len, &v) == 1, "segments, threads: another thread's key was not found");
+        }
+    }
+}
+
+static void test_segments_threads(uint64_t *s)
+{
+    cseg_t c = {.t = sp_new(lrec_key, NULL), .rec = calloc((size_t)CS_THREADS * CS_PER, sizeof(lrec_t))};
+    for (size_t i = 0; i < (size_t)CS_THREADS * CS_PER; i++) {   /* distinct keys: page numbers by index */
+        lrec_t *r = &c.rec[i];
+        r->len = (uint8_t)snprintf((char *)r->b, sizeof r->b, "https://www.site%04u/p/%08zu", (unsigned)(rnd(s) % CS_SITES), i);
+    }
+    test_parallel(CS_THREADS, cseg_run, &c);
+    census_t census = check_model(c.t, LIVE, 1, "segment threads");
+    CHECK(census.segs > 0, "segments, threads: none made");
+    char err[200];
+    CHECK(sp_check(c.t, NULL, err, sizeof err) == 0, "%s", err);
+    sp_free(c.t);
+    free(c.rec);
 }
 
 /*
@@ -375,6 +435,7 @@ int main(void)
 
     test_lens(&s);
     test_segments(&s);
+    test_segments_threads(&s);
     test_events(&s);
     return TEST_DONE();
 }

@@ -7,11 +7,14 @@
  *                  the lens   fences    smallest  largest   tables
  *                                       key       key
  *     one bucket              WALK ------------------------> BUILD ---> publish: CAS of the bucket's entry
+ *                                  \--- leaves that share a start ------> a segment: CAS of the bucket's entry
  *
  * Each phase can stop when its budget runs out and go on at the next step (a relay: sampled operations
  * take a step each, feedback.c), so a fit of millions of leaves never holds up one operation for long.
  *   WALK    the leaves, through the level-1 nodes above them (sp_node_kids: one read per hundred leaves or
- *           so), a few nodes per step; each step resumes from a fresh descent to the key it had reached
+ *           so), a few nodes per step; each step resumes from a fresh descent to the key it had reached. A
+ *           bucket's fit also copies each leaf's lo: if some start at one projection, the bucket becomes a
+ *           segment (seg.h) rather than a table
  *   KMIN    the whole tree's range: its smallest key (the first leaf that holds keys; sp_node_read) ...
  *   KMAX    ... and its largest (the last)
  *   BUILD   the tables, a few buckets per step (build.c), privately
@@ -301,8 +304,8 @@ static int publish_bucket(hint_zloc_t *z, zloc_fit_t *fit)
     /* still what the fit was for: the same sub-table (refit), or still a leaf pair (deepen) */
     int same = fit->target.old_entry ? hent_is_sub(old) && old == fit->target.old_entry : !hent_is_sub(old);
     if (!same || !__atomic_compare_exchange_n(slot, &old, entry, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return 0;
-    if (hent_is_sub(old)) {
-        zloc_retire_tree(hent_sub_ptr(old));
+    if (hent_is_sub(old)) {                                 /* a sub-table, or a segment whose leaves now start apart */
+        zloc_retire_entry(old);
         __atomic_fetch_add(&z->refits, 1, __ATOMIC_RELAXED);
     } else {
         __atomic_fetch_add(&z->deepened, 1, __ATOMIC_RELAXED);

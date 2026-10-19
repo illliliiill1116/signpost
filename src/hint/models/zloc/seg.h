@@ -43,11 +43,11 @@ typedef struct zloc_seg {
     uint16_t  levels;               /* level 0: the bottom nodes; level levels - 1: one node */
     uint16_t  unused;
     uint32_t  nodes[ZLOC_SEG_LEVELS];       /* nodes on level k */
-    uint32_t  first_node[ZLOC_SEG_LEVELS];  /* where level k's nodes start in head[] and pfx[] */
+    uint32_t  first_node[ZLOC_SEG_LEVELS];  /* where level k's nodes start in heads[] and pfx[] */
     uint32_t  slots;                /* bottom slots: nodes[0] * ZLOC_SEG_F */
     uint32_t  arena_used, arena_cap;        /* route-key bytes */
     uint64_t  bytes;                /* the whole allocation (stats) */
-    uint64_t (*head)[ZLOC_SEG_F];   /* per node, 64-byte aligned */
+    uint64_t (*heads)[ZLOC_SEG_F];  /* per node, 64-byte aligned */
     uint16_t *pfx;                  /* per node */
     uint8_t  *count;                /* per bottom node: slots in use */
     uint32_t *leaf;                 /* per bottom slot: node number */

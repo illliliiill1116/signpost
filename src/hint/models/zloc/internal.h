@@ -89,6 +89,9 @@ void zloc_retire_entry(uint64_t entry);    /* what a pointer entry points to (a 
 /* seg.c */
 zloc_seg_t *zloc_seg_build(const zloc_build_t *build, sp_key_t first);   /* from a bucket fit's fences and keys; first: route key 0 */
 void        zloc_seg_free(void *seg);
+int         zloc_seg_insert(zloc_seg_t *seg, node_t *left, node_t *right, sp_key_t lo);   /* events: (lo, right) after left's slot */
+void        zloc_seg_redirect(zloc_seg_t *seg, node_t *from, node_t *to, sp_key_t lo, sp_key_t hi);   /* events: from's slots in [lo, hi) name to */
+void        zloc_seg_hold(zloc_seg_t *seg, uint32_t owner);                              /* events: slot 0 names leaf number owner */
 
 /* build.c */
 int         build_add(zloc_build_t *build, node_t *leaf, uint64_t lo_proj, sp_key_t lo);

@@ -1,7 +1,8 @@
 /*
  * events.c -- splits and unlinks, as zoom: called with the tree's locks held, so they rewrite at most
  * SP_ZLOC_SET_CAP leaf-pair entries; what they do not reach still names a valid start, and repair or a
- * fit takes it up. on_split also asks for the seed, and for a whole-tree fit once the tree has doubled.
+ * fit takes it up. A segment (seg.h) where the change falls takes it as a slot inserted or redirected.
+ * on_split also asks for the seed, and for a whole-tree fit once the tree has doubled.
  *
  * A split of leaf L at key R:
  *
@@ -40,8 +41,8 @@ static void fill(zloc_tab_t *tab, uint32_t owner, uint64_t from, uint64_t to, ui
         if (start >= to) break;
         (*budget)--;
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);
-        if (hent_is_seg(entry)) {                           /* a segment: its slots keep naming valid starts (TODO step 3: insert) */
-            continue;
+        if (hent_is_seg(entry)) {                           /* a segment: whose start owner holds now; the slots are the caller's */
+            if (start >= from) zloc_seg_hold(hent_sub_ptr(entry), owner);
         } else if (hent_is_sub(entry)) {                    /* a sub-table that overlaps the range, even if its bucket starts before it */
             zloc_tab_t *sub = hent_sub_ptr(entry);
             if (start >= from && sub->base >= from) SP_WR(sub->below, hent_make(sub->base, sub->shift, owner, 0, 0));
@@ -51,6 +52,15 @@ static void fill(zloc_tab_t *tab, uint32_t owner, uint64_t from, uint64_t to, ui
             swap_entry(tab, bucket, entry, hent_make(start, tab->shift, owner, succ, succ_lo));
         }
     }
+}
+
+/* the segment whose bucket gets the keys at and above key (by its projection: where they land), or NULL */
+static zloc_seg_t *seg_at(zloc_tab_t *top, sp_key_t key)
+{
+    zloc_where_t at;
+    if (!locate(top, zloc_proj(top, key), &at)) return NULL;
+    uint64_t entry = SP_RD_ACQ(at.tab->entry[at.bucket]);
+    return hent_is_seg(entry) ? hent_sub_ptr(entry) : NULL;
 }
 
 void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
@@ -74,6 +84,8 @@ void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
             if (!left_is_next)                              /* (else `left` starts inside and already serves keys >= its start) */
                 swap_entry(tab, at.bucket, old, hent_make(at.start, tab->shift, holder, node_number(ev->right), right_lo));
         }
+        zloc_seg_t *seg = ZLOC_ON(SEGMENT) ? seg_at(top, ev->right_lo) : NULL;
+        if (seg) zloc_seg_insert(seg, ev->left, ev->right, ev->right_lo);
     }
 
     /* the seed when there is nothing yet; once the tree has doubled since the top table was fitted, a fit relay */
@@ -91,6 +103,12 @@ void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
  */
 static void give_left(zloc_tab_t *top, node_t *from, node_t *left, sp_key_t lo_key, sp_key_t hi_key, node_t *succ)
 {
+    if (ZLOC_ON(SEGMENT)) {                                 /* segments: from's slots in [lo, hi) name left; a shift's from starts at hi now */
+        zloc_seg_t *seg = seg_at(top, lo_key), *at_hi = seg_at(top, hi_key);
+        if (seg) zloc_seg_redirect(seg, from, left, lo_key, hi_key);
+        if (at_hi && at_hi != seg) zloc_seg_redirect(at_hi, from, left, SP_KEY_MIN, hi_key);   /* (the range ends in the next one) */
+        if (succ == from && at_hi) zloc_seg_insert(at_hi, left, from, hi_key);
+    }
     uint64_t lo = zloc_start(top, lo_key), hi = zloc_start(top, hi_key);
     uint64_t succ_lo = succ ? hi : 0;
     unsigned budget  = SP_ZLOC_SET_CAP;
