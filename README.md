@@ -28,7 +28,7 @@ Each directory depends only on the ones above it in this list.
    (contract: [src/hint/hint.h](src/hint/hint.h)). A model that is larger than one
    file gets its own directory, `src/hint/models/<name>/`, with `<name>.h` as the entry.
    A model talks to the tree only through that interface and the services in
-   [src/hint/types.h](src/hint/types.h) (`sp_leaf_snapshot`, `sp_node_read`, `sp_node_cover`; events
+   [src/hint/types.h](src/hint/types.h) (`sp_node_read`, `sp_node_kids`, `sp_node_cover`; events
    carry their fences as values): no tree headers, no `struct sp`, no node fields. If a model needs
    something else from the tree, add a service there. `make lint-hint` (part of `make quick`) checks it.
    Report the table memory the model reads and writes with `HINT_TOUCH` / `HINT_TOUCH_PAR` /

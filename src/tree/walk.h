@@ -13,6 +13,36 @@
 #include "tree/tree.h"
 
 /*
+ * The two steps of every walk, hand-over-hand: the pointer is validated against n's version v, and again
+ * after the version of the node it leads to is read, so it was n's when that version was taken. NULL: n
+ * changed (or has no such node).
+ */
+
+/* n's child for key (n internal), its version in *child_version */
+static inline __attribute__((always_inline)) node_t *step_down(node_t *n, uint64_t v, sp_key_t key, uint64_t *child_version)
+{
+    uint32_t pos = node_route_opt(n, v, key);
+    if (pos == SP_RESTART) return NULL;
+    slot_t *slot = &node_kids(n)[pos];
+    SP_TOUCH(slot, sizeof *slot);
+    node_t *child = SP_RD(slot->kid);
+    if (!child || !vl_valid(&n->ctrl, v)) return NULL;     /* the pointer was n's ... */
+    *child_version = vl_load(&child->ctrl);
+    if (!vl_valid(&n->ctrl, v)) return NULL;               /* ... and still was when child's version was taken */
+    return child;
+}
+
+/* n's right neighbour, its version in *next_version (NULL also at the end of the level) */
+static inline __attribute__((always_inline)) node_t *step_right(node_t *n, uint64_t v, uint64_t *next_version)
+{
+    node_t *next = SP_RD_ACQ(n->next);
+    if (!next) return NULL;
+    *next_version = vl_load(&next->ctrl);
+    if (!vl_valid(&n->ctrl, v)) return NULL;               /* hi and next were n's when next was read */
+    return next;
+}
+
+/*
  * Optimistic top-down descent. On return path[l] / versions[l] = the node covering
  * `key` at level l and the (unlocked) version it had when we read it; the
  * height that was used is returned. Only what is needed to follow pointers
@@ -50,10 +80,9 @@ restart:
             int right = node_fence_le_opt(n, v, &n->hi, key);
             if (right < 0) goto restart;
             if (!right) break;
-            node_t *next = SP_RD_ACQ(n->next);
+            uint64_t next_version;
+            node_t  *next = step_right(n, v, &next_version);
             if (!next) goto restart;
-            uint64_t next_version = vl_load(&next->ctrl);
-            if ((v & VL_WRITER) || !vl_valid(&n->ctrl, v)) goto restart;   /* hi and next were n's when next was read */
             n = next;
             v = next_version;
         }
@@ -74,14 +103,9 @@ restart:
         versions[level] = v;
 down:
         if (level == 0) return height;
-        uint32_t pos = node_route_opt(n, v, key);
-        if (pos == SP_RESTART) goto restart;
-        slot_t *slot = &node_kids(n)[pos];
-        SP_TOUCH(slot, sizeof *slot);
-        node_t *child = SP_RD(slot->kid);
-        if (!child || !vl_valid(&n->ctrl, v)) goto restart;     /* the pointer was n's ... */
-        uint64_t child_version = vl_load(&child->ctrl);
-        if (!vl_valid(&n->ctrl, v)) goto restart;               /* ... and still was when child's version was taken */
+        uint64_t child_version;
+        node_t  *child = step_down(n, v, key, &child_version);
+        if (!child) goto restart;
         n = child;
         v = child_version;
         level--;
@@ -163,14 +187,9 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
                 *version_out = v;
                 return n;
             }
-            uint32_t pos = node_route_opt(n, v, key);
-            if (pos == SP_RESTART) return NULL;
-            slot_t *slot = &node_kids(n)[pos];
-            SP_TOUCH(slot, sizeof *slot);
-            node_t *child = SP_RD(slot->kid);
-            if (!child || !vl_valid(&n->ctrl, v)) return NULL;
-            uint64_t child_version = vl_load(&child->ctrl);
-            if (!vl_valid(&n->ctrl, v)) return NULL;   /* child was n's child for key when its version was taken */
+            uint64_t child_version;
+            node_t  *child = step_down(n, v, key, &child_version);
+            if (!child) return NULL;
             n = child;
             v = child_version;
             level--;
@@ -180,10 +199,9 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
             obs->outcome = SP_OBS_FALLBACK;
             return NULL;
         }
-        node_t *next = SP_RD_ACQ(n->next);
+        uint64_t next_version;
+        node_t  *next = step_right(n, v, &next_version);
         if (!next) return NULL;
-        uint64_t next_version = vl_load(&next->ctrl);
-        if (!vl_valid(&n->ctrl, v)) return NULL;       /* n->hi / n->next were torn */
         n = next;
         v = next_version;
         hops++;

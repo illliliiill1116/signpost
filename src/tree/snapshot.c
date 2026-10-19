@@ -1,4 +1,4 @@
-/* snapshot.c -- best-effort views of the tree for hint models (see hint.h, hint/types.h) */
+/* snapshot.c -- best-effort views of nodes for hint models (see hint.h, hint/types.h) */
 #include "tree/tree.h"
 #include "tree/walk.h"
 
@@ -90,47 +90,4 @@ node_t *sp_node_cover(sp_t *t, sp_key_t key, unsigned level)
     uint64_t versions[SP_MAX_HEIGHT];
     unsigned h = descend(t, key, path, versions);
     return level < h ? path[level] : NULL;
-}
-
-void sp_leaf_snapshot(sp_t *t, hint_fence_t *out, size_t cap, hint_snap_t *snap)
-{
-    for (int attempt = 0; attempt < SNAP_TRIES; attempt++) {
-        int ok = 1;
-        snap->n = 0;
-        snap->has_keys = 0;
-        node_t *n = t->head[0];
-        while (n && snap->n < cap) {
-            uint64_t v = vl_load(&n->ctrl);
-            if (v & VL_WRITER) {
-                vl_wait(&n->ctrl);
-                continue;
-            }
-            sp_key_t    lo    = sp_key_rd(n->lo);
-            uint32_t    num   = node_clamp_num(SP_RD(n->num), t->kf);
-            leaf_ends_t ends  = leaf_ends_rd(t, n, num);
-            unsigned    level = SP_RD(n->level);
-            node_t     *next  = SP_RD_ACQ(n->next);
-            if (!vl_valid(&n->ctrl, v)) continue;                /* changed while reading: read it again */
-            sp_key_t first = SP_KEY_MIN, last = SP_KEY_MIN;
-            if (num && level == 0) leaf_ends_keys(t, &ends, &first, &last);
-
-            if (level != 0 || (snap->n && !sp_key_lt(out[snap->n - 1].lo, lo))) {
-                ok = 0;                                         /* walked onto a dead node, or out of order */
-                break;
-            }
-            out[snap->n].lo   = lo;
-            out[snap->n].leaf = n;
-            snap->n++;
-            if (num) {
-                if (!snap->has_keys) {
-                    snap->has_keys = 1;
-                    snap->kmin = first;
-                }
-                snap->kmax = last;
-            }
-            n = next;
-        }
-        if (ok) return;
-    }
-    /* out of tries: what we have is in order and still a valid hint source */
 }

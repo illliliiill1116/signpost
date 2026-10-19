@@ -3,10 +3,7 @@
  * that drive the index through strict key distributions and update patterns
  * and report, per phase, how the hint landings turned out.
  *
- *   eval [--n N] [--quick] [--only substr] [--tsv file] [--seed S] [--dump dir]
- *
- * --dump writes, for each static scenario, the leaf fences and a sample of live keys as raw
- * little-endian uint64 files (eval/lab.py reads them): a place to try model ideas offline, fast.
+ *   eval [--n N] [--quick] [--only substr] [--tsv file] [--seed S]
  *
  * Needs SP_FEAT_METER=1 (the Makefile's `make eval` builds it so). The model is
  * whatever SP_HINT selects, so the same binary source compares models. See
@@ -38,7 +35,6 @@ typedef struct {
     size_t     n;                /* the scenario's size parameter */
     size_t     log_cap;
     FILE      *tsv;
-    const char *dump_dir;
     const char *scen;
     int         klass;           /* 0 easy, 1 medium, 2 hard */
     struct timespec t0;
@@ -270,36 +266,11 @@ typedef struct {
 
 enum { K_STATIC, K_APPEND, K_GROW, K_SHRINK, K_HOLE, K_CHURN, K_WINDOW, K_DRIFT, K_SHIFT };
 
-static void dump_static(ctx_t *c)
-{
-    if (!c->dump_dir) return;
-    char path[512], name[128];
-    snprintf(name, sizeof name, "%s", c->scen);
-    for (char *q = name; *q; q++) if (*q == '/') *q = '_';
-    size_t cap = c->n + 16;
-    hint_fence_t *f = malloc(cap * sizeof *f);
-    hint_snap_t snap;
-    sp_touch_fn = NULL;
-    sp_leaf_snapshot(c->t, f, cap, &snap);
-    sp_touch_fn = touch;
-    snprintf(path, sizeof path, "%s/%s.fences", c->dump_dir, name);
-    FILE *o = fopen(path, "wb");
-    if (!o) { perror(path); exit(2); }
-    for (size_t i = 0; i < snap.n; i++) { uint64_t v = sp_key_u64(f[i].lo); fwrite(&v, 8, 1, o); }
-    fclose(o);
-    snprintf(path, sizeof path, "%s/%s.keys", c->dump_dir, name);
-    o = fopen(path, "wb");
-    for (size_t i = 0; i < 100000 && c->pool.nlive; i++) { uint64_t v = query_key(&c->pool, Q_UNIFORM, &c->rng); fwrite(&v, 8, 1, o); }
-    fclose(o);
-    free(f);
-}
-
 static void run_static(ctx_t *c, const scen_t *s, const uint32_t *perm)
 {
     ph_begin(c);
     for (size_t k = 0; k < c->n; k++) op_put(c, perm[k]);
     ph_end(c, "load(random)");
-    dump_static(c);
     ph_begin(c);
     op_reads(c, reads_for(c), s->q);
     ph_end(c, "read");
@@ -477,10 +448,9 @@ static const scen_t SCENARIOS[] = {
 };
 #define NSCEN (sizeof SCENARIOS / sizeof SCENARIOS[0])
 
-static void run_scenario(const scen_t *s, size_t n, uint64_t seed, FILE *tsv, const char *dump_dir, int *failed)
+static void run_scenario(const scen_t *s, size_t n, uint64_t seed, FILE *tsv, int *failed)
 {
     ctx_t c = {0};
-    c.dump_dir = dump_dir;
     c.n = n; c.tsv = tsv; c.scen = s->name; c.klass = s->klass;
     c.rng.s = seed * 0x9E3779B97F4A7C15ull + (uint64_t)(s - SCENARIOS) * 7919 + 1;
 
@@ -537,15 +507,14 @@ int main(int argc, char **argv)
 {
     size_t n = 400000;
     uint64_t seed = 1;
-    const char *only = NULL, *tsv_path = NULL, *dump_dir = NULL;
+    const char *only = NULL, *tsv_path = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--quick")) n = 50000;
         else if (!strcmp(argv[i], "--n") && i + 1 < argc) n = (size_t)atol(argv[++i]);
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = (uint64_t)atol(argv[++i]);
         else if (!strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "--tsv") && i + 1 < argc) tsv_path = argv[++i];
-        else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = argv[++i];
-        else { fprintf(stderr, "usage: eval [--n N] [--quick] [--seed S] [--only substr] [--tsv file] [--dump dir]\n"); return 2; }
+        else { fprintf(stderr, "usage: eval [--n N] [--quick] [--seed S] [--only substr] [--tsv file]\n"); return 2; }
     }
     FILE *tsv = NULL;
     if (tsv_path && !(tsv = fopen(tsv_path, "w"))) { perror(tsv_path); return 2; }
@@ -560,7 +529,7 @@ int main(int argc, char **argv)
     int ran = 0, failed = 0;
     for (size_t i = 0; i < NSCEN; i++) {
         if (only && !strstr(SCENARIOS[i].name, only)) continue;
-        run_scenario(&SCENARIOS[i], n, seed, tsv, dump_dir, &failed);
+        run_scenario(&SCENARIOS[i], n, seed, tsv, &failed);
         ran++;
     }
     printf("\n%d scenarios, %d below target (get within one hop: easy %.0f%%, medium %.0f%%, hard %.0f%%)\n", ran, failed,

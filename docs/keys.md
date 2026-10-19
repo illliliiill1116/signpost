@@ -193,7 +193,7 @@ Real keys: `sbench --file PATH` reads one key a line (a final byte 0x01 makes th
    - zloc lens (zloc/tab.h "Lens"): a whole-tree fit takes the common prefix of the smallest and largest key,
      less `SP_ZLOC_LENS_ROOM` (4) bytes, and projects from there (`sp_key_proj_at`); keys outside the prefix
      project to 0 / `UINT64_MAX` (still monotone) and, once feedback sees such keys in the tree, the whole
-     tree is fitted again. `prefix` at 10M (`eval/out/str-lens.tsv`): Cz1 0.34 -> 4.08 / 3.63 / 2.96 at 32 /
+     tree is fitted again. `prefix` at 10M (`eval/out/str-lens.tsv`, in git history at a21a6f2): Cz1 0.34 -> 4.08 / 3.63 / 2.96 at 32 /
      64 / 128 B (FB+-tree 4.14 / 3.97 / 3.52, HOT 4.41 / 4.24 / 3.67); load 1.16 (FB+-tree 2.80), A1 2.29
      (3.38), E1 1.29 (1.33): what is left is the tree's (separators and leaf entries compared through their
      bytes), for phase 3.

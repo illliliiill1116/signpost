@@ -47,7 +47,7 @@
  *                                      for the evaluation harness; quiescent use only.
  *
  * Decoupling. A model talks to the tree only through this interface and the
- * services in hint/types.h (sp_leaf_snapshot, sp_node_read, sp_node_cover): it
+ * services in hint/types.h (sp_node_read, sp_node_kids, sp_node_cover): it
  * does not include tree headers, read struct sp, or read node fields. Node
  * pointers are opaque to it -- stored, compared, handed back; node numbers
  * (mem.h node_index / node_from_index) are allowed for packing them. So the

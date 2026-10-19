@@ -204,7 +204,8 @@ YCSB_IDX  ?= art fb hot
 build/ext/keys: eval/ext/keys.c eval/workload.h
 	@mkdir -p build/ext
 	$(CC) -std=gnu11 -O2 -march=native -Wall -Wextra -Isrc -Ieval $< -o $@ -lm
-build/ext/xbench-ext: eval/ext/xbench.cpp
+# the external indexes' drivers: xbench (8-byte keys) and sbench (byte strings)
+build/ext/xbench-ext build/ext/sbench-ext: build/ext/%-ext: eval/ext/%.cpp
 	@mkdir -p build/ext
 	$(CXX) -std=c++17 -O3 -march=native -Wall -I$(IDX)/test -I$(IDX)/util $< -L$(IDX)/build/test -lindexes \
 	    -Wl,-rpath,$(IDX)/build/test -lpthread -ljemalloc -ltbb -lnuma -o $@
@@ -232,10 +233,6 @@ STR_LENS  ?= 32 64 128
 STR_IDX   ?= art fb hot
 STR_SP    ?= nop zloc               # hint models; nop (no model) separates the tree from the model
 STR_TMO   ?= 600                  # seconds per run: ART-OLC can livelock in E (scans with inserts, as its wrapper says)
-build/ext/sbench-ext: eval/ext/sbench.cpp
-	@mkdir -p build/ext
-	$(CXX) -std=c++17 -O3 -march=native -Wall -I$(IDX)/test -I$(IDX)/util $< -L$(IDX)/build/test -lindexes \
-	    -Wl,-rpath,$(IDX)/build/test -lpthread -ljemalloc -ltbb -lnuma -o $@
 sbench-sp: build/ext/sbench-ext
 	@for m in $(STR_SP); do M=$$(echo $$m | tr a-z A-Z); \
 	    $(MAKE) --no-print-directory MODE=release BTAG=-bench-$$m EXTRA="-DSP_HINT=SP_HINT_$$M" build/release-bench-$$m/libsignpost.a > /dev/null || exit 1; \

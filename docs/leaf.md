@@ -125,11 +125,11 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
 
 - **3a. P1, shortest separators.** Gate: no change for 8-byte keys; fewer owned copies; `rand` / `mixed`
   not slower.
-  Done (`eval/out/str-3a.tsv`, 10M keys, against the build before): resident memory -11 to -48 MB (most at
+  Done (`eval/out/str-3a.tsv`, in git history at a21a6f2, 10M keys, against the build before): resident memory -11 to -48 MB (most at
   128 B, where separators were longest); throughput within noise; trees of 8-byte keys take the old path.
 - **3b. P2 in leaves.** Gate: `prefix` load and A close to FB+-tree; `rand` / `mixed` not slower (the
   split's record reads are the risk).
-  Done (`eval/out/str-3b2.tsv`): `prefix` 32 B load 1.13 -> 2.47 (FB+-tree 2.80), A1 2.24 -> 3.07
+  Done (`eval/out/str-3b2.tsv`, in git history at a21a6f2): `prefix` 32 B load 1.13 -> 2.47 (FB+-tree 2.80), A1 2.24 -> 3.07
   (3.38), E1 1.24 -> 2.44 (1.33); 128 B load 0.89 -> 1.70 (1.65), A1 1.65 -> 2.26 (2.28). `rand` / `mixed`
   level. A first version kept `pfx` equal to the fences' common prefix and took the heads again at every
   split where it grew: random keys grow it by a byte at nearly every split, which cost 4-7% of load at
@@ -149,7 +149,7 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
   Done: `SP_LEAF_HEAD_BYTES` (config.h, default 4) is the head width of trees with records; trees of
   8-byte keys keep 8. Leaf functions take the tree's kf and derive the width from it (`SP_LW`), so the
   fast paths (get, put, and now scan, compiled per tree kind) see constants. Measured at 10M keys against
-  3b (`eval/out/str-3c.tsv`, `str-3c3.tsv`):
+  3b (`eval/out/str-3c.tsv`, in git history at a21a6f2, `str-3c3.tsv`):
   - W = 4 (capacity 152): resident memory -54 to -63 MB on every dataset (`rand` 32 B: 835 -> 781 MB,
     the index's share about -24%); load +1 to +19%; E (scans) +1 to +11%; A level; Cz1 level at 32 B,
     -2 to -3% at 128 B on `rand` / `mixed`, and -5 to -13% on `prefix` 128 B (three runs; a uniform-get
@@ -163,7 +163,7 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
     instructions per scan until it was.
   - Trees of 8-byte keys (xbench YCSB 20M, against 3b): get +1.3% instructions per operation; throughput
     within 0 to 3% (get at 8 threads -4% in 4 of 4 rounds, noisy).
-- **After 3c: the record compare.** YCSB at 100M (`eval/out/ycsb-100M.tsv`) left the memory of trees of
+- **After 3c: the record compare.** YCSB at 100M (`eval/out/ycsb-100M.tsv`, in git history at a21a6f2) left the memory of trees of
   8-byte keys as the gap (about 25 B per key in the nodes, against 9-14 for the others). Building the same
   keys as a tree with records (`xbench --index NAME+key`: the record holds the key big-endian) takes 3c's
   layout: at 20M, 815 -> 704 MB (-14%). It first cost C -23% and A -34 to -54%, which showed two things true
@@ -177,7 +177,7 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
     an update must read the old record to know its key, where a whole 8-byte head is the key. So for
     integer keys, records trade 14% of the memory for a fifth of the update throughput; both stay available
     (`sp_new` with or without `key_of`).
-  - Byte-string keys (`eval/out/str-upd.tsv`, 10M, rand / prefix x 32 / 128 B, against 3c): C +1 to +27%,
+  - Byte-string keys (`eval/out/str-upd.tsv`, in git history at a21a6f2, 10M, rand / prefix x 32 / 128 B, against 3c): C +1 to +27%,
     A +4 to +25% (one +69%), load level, E1 and E8 level, E16 -6% (two of two reruns at `rand` 32).
 - **Open: one-thread gets of `NAME+key` at 100M.** Uniform lookups of the YCSB 100M keys, one thread,
   counted with perf over the lookups alone (2026-10-17, after leaf shifts): a tree of 8-byte keys 818

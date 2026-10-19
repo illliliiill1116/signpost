@@ -55,25 +55,13 @@ typedef struct {
 } hint_obs_t;
 
 /*
- * Services the tree provides to models (src/tree/snapshot.c).
- *
- * sp_leaf_snapshot walks the leaf chain optimistically and lists the leaves
- * left to right: out[i].lo strictly increasing, out[0].lo == SP_KEY_MIN, at most
- * `cap` entries. It is BEST EFFORT: concurrent splits and unlinks may make it
- * stale or (after repeated conflicts) short, which a hint tolerates by the
- * valid-start lemma. It also reports the smallest and largest key it saw.
- * Call it from inside an operation (hint_feedback is) or when nothing runs.
+ * Services the tree provides to models (src/tree/snapshot.c, below): best-effort, optimistic reads of
+ * nodes. A fence is where a node starts, and the node.
  */
 typedef struct {
     sp_key_t lo;
     node_t  *leaf;
 } hint_fence_t;
-
-typedef struct {
-    size_t   n;          /* entries written to out */
-    int      has_keys;   /* kmin/kmax valid: at least one key was seen */
-    sp_key_t kmin, kmax;
-} hint_snap_t;
 
 /*
  * Structure events (hint.h), delivered while the tree holds the nodes' locks. Everything a model may
@@ -120,11 +108,9 @@ typedef struct {
     uint64_t repairs;
 } hint_stats_t;
 
-void sp_leaf_snapshot(struct sp *t, hint_fence_t *out, size_t cap, hint_snap_t *snap);
-
 /*
  * sp_node_cover: the node on `level` that covered key during a descent from the
- * root (NULL if the tree has no such level). Best effort like the snapshot:
+ * root (NULL if the tree has no such level). Best effort:
  * by the time the model stores it, it may have split, which the valid-start
  * lemma tolerates. A full descent: for slow paths, not for hint_land.
  */
