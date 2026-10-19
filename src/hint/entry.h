@@ -12,6 +12,8 @@
  *     sub-table    +--------------------+---------+----------------------------+
  *                  |   HENT_SUB_MARK    |    0    |   table address >> 6       |
  *                  +--------------------+---------+----------------------------+
+ *     segment      |   HENT_SUB_MARK    |    1    |   segment address >> 6     |   (the 0/1: bit 44)
+ *                  +--------------------+---------+----------------------------+
  *
  *   leaf     node number (mem.h) of the leaf that holds the bucket's first key (0: none)
  *   next     node number of the first leaf that starts inside the bucket (0: none)
@@ -79,21 +81,31 @@ static inline uint32_t hent_pick(uint64_t entry, uint64_t units)
 }
 
 
-/* ---- pointer to a sub-table ---- */
+/* ---- pointer to a sub-table or a segment ---- */
 
+/*
+ * Both are pointers: hent_is_sub holds for either, so everything that must not overwrite a pointer (a leaf
+ * pair's rewrite, a repair) leaves both alone. A segment (zloc/seg.h) is told apart by bit HENT_ADDR_BITS,
+ * which no table address reaches; what goes down into the pointer asks hent_is_seg first.
+ */
 #define HENT_ADDR_BITS 44                                    /* address >> 6: tables are 64-byte aligned */
+#define HENT_SEG_BIT   ((uint64_t)1 << HENT_ADDR_BITS)
+
+_Static_assert(HENT_ADDR_BITS < 2 * HENT_IDX_BITS, "hint entry: the segment bit must lie below next_at");
 
 static inline int hent_is_sub(uint64_t entry) { return hent_next_at(entry) == HENT_SUB_MARK; }
+static inline int hent_is_seg(uint64_t entry) { return hent_is_sub(entry) && (entry & HENT_SEG_BIT); }
 
-/* the entry pointing to table `tab`, in *out; 0 if it cannot be one (not 64-byte aligned, or too high an address) */
-static inline int hent_make_sub(const void *tab, uint64_t *out)
+/* the entry pointing to `p`, a table (seg 0) or a segment, in *out; 0 if it cannot be one (not 64-byte aligned, or too high) */
+static inline int hent_make_ptr(const void *p, int seg, uint64_t *out)
 {
-    uintptr_t addr = (uintptr_t)tab;
+    uintptr_t addr = (uintptr_t)p;
     if ((addr & 63) || (addr >> 6) >= ((uint64_t)1 << HENT_ADDR_BITS)) return 0;
-    *out = (uint64_t)(addr >> 6) | (HENT_SUB_MARK << (2 * HENT_IDX_BITS));
+    *out = (uint64_t)(addr >> 6) | (seg ? HENT_SEG_BIT : 0) | (HENT_SUB_MARK << (2 * HENT_IDX_BITS));
     return 1;
 }
+static inline int hent_make_sub(const void *tab, uint64_t *out) { return hent_make_ptr(tab, 0, out); }
 
-static inline void *hent_sub_ptr(uint64_t entry) { return (void *)(uintptr_t)((entry & (((uint64_t)1 << HENT_ADDR_BITS) - 1)) << 6); }
+static inline void *hent_sub_ptr(uint64_t entry) { return (void *)(uintptr_t)((entry & (HENT_SEG_BIT - 1)) << 6); }
 
 #endif

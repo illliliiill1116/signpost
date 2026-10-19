@@ -26,6 +26,7 @@
 
 #include "hint/entry.h"
 #include "hint/types.h"
+#include "hint/models/zloc/seg.h"
 
 typedef struct zloc_tab {
     uint64_t base;          /* projected key where the first bucket starts */
@@ -102,18 +103,19 @@ static inline uint64_t zloc_start_lens(const zloc_lens_t *lens, sp_key_t lo)
 static inline uint64_t zloc_start(const zloc_tab_t *top, sp_key_t lo) { return zloc_start_lens(zloc_lens(top), lo); }
 
 /*
- * The landing (hint_zloc_land): down the tables from tab to the leaf-pair entry for projected key
- * key_proj, and the leaf it picks. NULL outside the top table.
+ * The landing (hint_zloc_land): down the tables from tab to the leaf-pair entry for key (projected:
+ * key_proj), and the leaf it picks; a segment entry's segment finds the leaf by the key itself (seg.h).
+ * NULL outside the top table.
  *
  *     top table      | b0 | b1 | b2 | b3 | ...          bucket = (key_proj - base) >> shift
  *                                 |
  *                                 v  sub-table pointer
  *     sub-table      | below | c0 | c1 | c2 |           below base: `below`; above its last bucket: the last
  *                                       |
- *                                       v  leaf pair: hent_pick
+ *                                       v  leaf pair: hent_pick (a segment pointer: zloc_seg_land)
  *                                     leaf
  */
-static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab_t *tab, uint64_t key_proj)
+static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab_t *tab, uint64_t key_proj, sp_key_t key)
 {
     if (key_proj < tab->base) return NULL;
     uint64_t off    = key_proj - tab->base;                 /* from the table's base */
@@ -124,6 +126,7 @@ static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);     /* acquire: a sub-table's contents were published by the CAS */
         if (__builtin_expect(!hent_is_sub(entry), 1))      /* off's low shift bits: the offset into the bucket */
             return node_from_index(hent_pick(entry, (off & (((uint64_t)1 << tab->shift) - 1)) >> tab->unit));
+        if (__builtin_expect(hent_is_seg(entry), 0)) return zloc_seg_land(hent_sub_ptr(entry), key);
         const zloc_tab_t *sub = hent_sub_ptr(entry);
         HINT_COUNT_LOAD();
         HINT_TOUCH(sub);
@@ -142,7 +145,7 @@ static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab
    on a cold branch inside the inlined landing still cost 3% of a get on 8-byte keys) */
 static __attribute__((noinline, cold)) node_t *zloc_land_through_lens_(const zloc_tab_t *tab, sp_key_t key)
 {
-    return zloc_land_at(tab, zloc_proj_lens(zloc_lens(tab), key));
+    return zloc_land_at(tab, zloc_proj_lens(zloc_lens(tab), key), key);
 }
 
 #endif

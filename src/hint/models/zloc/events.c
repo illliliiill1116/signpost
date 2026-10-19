@@ -40,7 +40,9 @@ static void fill(zloc_tab_t *tab, uint32_t owner, uint64_t from, uint64_t to, ui
         if (start >= to) break;
         (*budget)--;
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);
-        if (hent_is_sub(entry)) {                           /* a sub-table that overlaps the range, even if its bucket starts before it */
+        if (hent_is_seg(entry)) {                           /* a segment: its slots keep naming valid starts (TODO step 3: insert) */
+            continue;
+        } else if (hent_is_sub(entry)) {                    /* a sub-table that overlaps the range, even if its bucket starts before it */
             zloc_tab_t *sub = hent_sub_ptr(entry);
             if (start >= from && sub->base >= from) SP_WR(sub->below, hent_make(sub->base, sub->shift, owner, 0, 0));
             fill(sub, owner, from, to, succ, succ_lo, budget);

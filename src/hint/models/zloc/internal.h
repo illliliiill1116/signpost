@@ -32,8 +32,8 @@ static inline zloc_bucket_t bucket_of(const zloc_tab_t *tab, uint64_t bucket, ui
 }
 
 /*
- * The leaf-pair entry that serves projected key key_proj, found the way hint_zloc_land finds it, but
- * with where it is, so that it can be rewritten:
+ * The entry that serves projected key key_proj (a leaf pair, or a segment: it is not gone into), found the
+ * way hint_zloc_land finds it, but with where it is, so that it can be rewritten:
  *
  *     top table     | ... | parent_bucket | ... |       parent: the table whose entry points to tab
  *                                |                       (NULL when tab is the top table)
@@ -62,7 +62,7 @@ static inline int locate(zloc_tab_t *top, uint64_t key_proj, zloc_where_t *at)
     at->above = 0;
     for (;;) {
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);
-        if (!hent_is_sub(entry)) {
+        if (!hent_is_sub(entry) || hent_is_seg(entry)) {
             at->tab = tab;
             at->bucket = bucket;
             at->start = zloc_bucket_start(tab, bucket);
@@ -81,18 +81,26 @@ static inline int locate(zloc_tab_t *top, uint64_t key_proj, zloc_where_t *at)
 
 /* tab.c */
 int  zloc_push(void ***items, size_t *count, size_t *cap, void *item);
-void zloc_retire_alone(zloc_tab_t *tab);   /* the array alone: its sub-tables live on elsewhere */
-void zloc_retire_tree(zloc_tab_t *tab);    /* with every sub-table below it */
+int  zloc_push_word(uint64_t **items, size_t *count, size_t *cap, uint64_t item);
+void zloc_retire_alone(zloc_tab_t *tab);   /* the array alone: its sub-tables and segments live on elsewhere */
+void zloc_retire_tree(zloc_tab_t *tab);    /* with every sub-table and segment below it */
+void zloc_retire_entry(uint64_t entry);    /* what a pointer entry points to (a sub-table with everything below it, or a segment) */
+
+/* seg.c */
+zloc_seg_t *zloc_seg_build(const zloc_build_t *build, sp_key_t first);   /* from a bucket fit's fences and keys; first: route key 0 */
+void        zloc_seg_free(void *seg);
 
 /* build.c */
-int         build_add(zloc_build_t *build, node_t *leaf, uint64_t lo_proj);
+int         build_add(zloc_build_t *build, node_t *leaf, uint64_t lo_proj, sp_key_t lo);
+int         build_reserve(zloc_build_t *build, size_t cap);
+int         build_copy_key(zloc_build_t *build, sp_key_t lo, uint32_t *off, uint32_t *len);
+sp_key_t    build_key(const zloc_build_t *build, size_t i);
 zloc_tab_t *build_table(zloc_build_t *build, uint64_t base, uint64_t last, size_t count, node_t *below, unsigned depth,
                         size_t from, size_t to);
 int         build_step(zloc_build_t *build, long *budget);
 void        build_drop(zloc_build_t *build, int keep_tables);
 
 /* fit.c */
-node_t *zloc_cover(struct sp *t, const zloc_lens_t *lens, uint64_t start, uint64_t end);   /* the node a raised entry names */
 void zloc_fit_whole(hint_zloc_t *z);                                            /* start a fit of the whole tree as the relay */
 void zloc_fit_bucket(hint_zloc_t *z, struct sp *t, zloc_bucket_t target, int big);   /* deepen / refit: at once, or as the relay */
 int  zloc_fit_running(const hint_zloc_t *z, const zloc_bucket_t *target);       /* the relay is fitting that bucket */

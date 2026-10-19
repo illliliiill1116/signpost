@@ -87,7 +87,7 @@ static int copy_seek(zloc_relay_t *relay, struct sp *t, long *budget)
     return copy_dst(relay) ? 1 : -1;
 }
 
-/* a share of the copy relay: seek, collect the dropped buckets' sub-tables (1 unit each), copy entries (1 each), publish */
+/* a share of the copy relay: seek, collect the dropped buckets' sub-tables and segments (1 unit each), copy entries (1 each), publish */
 void zloc_copy_step(hint_zloc_t *z, struct sp *t, long budget)
 {
     zloc_relay_t *relay = &z->relay;
@@ -98,10 +98,9 @@ void zloc_copy_step(hint_zloc_t *z, struct sp *t, long budget)
         if (rc < 0) { hint_zloc_relay_abandon(z); return; }
         if (!rc) return;
     }
-    for (; copy->dropped < copy->skip && budget > 0; copy->dropped++, budget--) {   /* the dropped buckets' sub-tables go */
-        uint64_t entry = SP_RD_ACQ(src->entry[copy->dropped]);
-        if (hent_is_sub(entry) &&
-            zloc_push(&copy->dropped_subs, &copy->ndropped_subs, &copy->cap_dropped_subs, hent_sub_ptr(entry))) {
+    for (; copy->dropped_to < copy->skip && budget > 0; copy->dropped_to++, budget--) {   /* the dropped buckets' pointers go */
+        uint64_t entry = SP_RD_ACQ(src->entry[copy->dropped_to]);
+        if (hent_is_sub(entry) && zloc_push_word(&copy->dropped, &copy->ndropped, &copy->cap_dropped, entry)) {
             hint_zloc_relay_abandon(z);
             return;
         }
@@ -110,20 +109,20 @@ void zloc_copy_step(hint_zloc_t *z, struct sp *t, long budget)
     uint64_t    share = (uint64_t)(budget > 0 ? budget : 0);
     uint64_t    upto  = dst->nbuckets - copy->filled < share ? dst->nbuckets : copy->filled + share;
     HINT_TOUCH_RANGE(&dst->entry[copy->filled], (upto - copy->filled) * sizeof(uint64_t));
-    for (; copy->filled < upto; copy->filled++) {           /* the same bucket: entries and sub-tables move as they are */
+    for (; copy->filled < upto; copy->filled++) {           /* the same bucket: entries, sub-tables and segments move as they are */
         uint64_t from = copy->skip + copy->filled;
         dst->entry[copy->filled] = from < src->nbuckets ? SP_RD_ACQ(src->entry[from]) : 0;
     }
-    if (copy->filled < dst->nbuckets || copy->dropped < copy->skip) return;
+    if (copy->filled < dst->nbuckets || copy->dropped_to < copy->skip) return;
 
     zloc_tab_t *expected = src;
     if (!__atomic_compare_exchange_n(&z->top, &expected, dst, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         hint_zloc_relay_abandon(z);
         return;
     }
-    /* readers that still hold src go on through it; the sub-tables it shares with dst outlive it */
+    /* readers that still hold src go on through it; the sub-tables and segments it shares with dst outlive it */
     zloc_retire_alone(src);
-    for (size_t i = 0; i < copy->ndropped_subs; i++) zloc_retire_tree(copy->dropped_subs[i]);
+    for (size_t i = 0; i < copy->ndropped; i++) zloc_retire_entry(copy->dropped[i]);
     __atomic_fetch_add(&z->relays, 1, __ATOMIC_RELAXED);
     copy->dst = NULL;                                       /* published */
     hint_zloc_relay_abandon(z);

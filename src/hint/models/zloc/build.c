@@ -1,7 +1,9 @@
 /*
  * build.c -- tables fitted to a list of fences (the leaves of a range, in order), built a bucket at a time
  * with an explicit stack, sub-tables as they come: a bucket with SP_ZLOC_T or more fences inside gets a
- * table of its own. Private until the fit relay publishes the root (fit.c).
+ * table of its own, unless leaves in it share a start (dup): no table can tell those apart, and the bucket
+ * waits as a leaf pair for a fit of its own that makes it a segment (seg.h; feedback.c, deepen). Private
+ * until the fit relay publishes the root (fit.c).
  */
 #include "hint/hint.h"
 #include "hint/models/zloc/internal.h"
@@ -12,23 +14,86 @@ void build_drop(zloc_build_t *build, int keep_tables)
     free(build->made);
     free(build->fences);
     free(build->fence_proj);
+    free(build->dup);
+    free(build->key_bytes);
+    free(build->key_off);
+    free(build->key_len);
     memset(build, 0, sizeof *build);
 }
 
-/* append a fence: `leaf`, which starts at projected key lo_proj */
-int build_add(zloc_build_t *build, node_t *leaf, uint64_t lo_proj)
+/* the arrays of a build, room for `cap` fences (fences, projections, dup flags, and the keys' places if kept); -1 out of memory */
+int build_reserve(zloc_build_t *build, size_t cap)
 {
-    if (build->count == build->cap) {
-        size_t grown = build->cap ? 2 * build->cap : 256;
-        hint_fence_t *fences = realloc(build->fences, grown * sizeof *fences);
-        if (fences) build->fences = fences;
-        uint64_t *proj = realloc(build->fence_proj, grown * sizeof *proj);
-        if (proj) build->fence_proj = proj;
-        if (!fences || !proj) return -1;
-        build->cap = grown;
+    if (cap <= build->cap) return 0;
+    hint_fence_t *fences = realloc(build->fences, cap * sizeof *fences);
+    if (fences) build->fences = fences;
+    uint64_t *proj = realloc(build->fence_proj, cap * sizeof *proj);
+    if (proj) build->fence_proj = proj;
+    uint8_t *dup = realloc(build->dup, cap);
+    if (dup) build->dup = dup;
+    if (!fences || !proj || !dup) return -1;
+    if (build->keys) {
+        uint32_t *off = realloc(build->key_off, cap * sizeof *off);
+        if (off) build->key_off = off;
+        uint8_t *len = realloc(build->key_len, cap);
+        if (len) build->key_len = len;
+        if (!off || !len) return -1;
     }
-    build->fences[build->count] = (hint_fence_t){.lo = SP_KEY_MIN, .leaf = leaf};   /* only the leaf is kept: state holds no keys */
-    build->fence_proj[build->count++] = lo_proj;
+    build->cap = cap;
+    return 0;
+}
+
+/* lo's bytes at the end of the build's key bytes, where *off and *len say; -1 out of memory */
+int build_copy_key(zloc_build_t *build, sp_key_t lo, uint32_t *off, uint32_t *len)
+{
+    size_t n = sp_key_len(lo);
+    if (build->key_used + n > build->key_cap) {
+        size_t grown = build->key_cap ? 2 * build->key_cap : 4096;
+        while (grown < build->key_used + n) grown *= 2;
+        uint8_t *bytes = realloc(build->key_bytes, grown);
+        if (!bytes) return -1;
+        build->key_bytes = bytes;
+        build->key_cap   = grown;
+    }
+    sp_key_bytes(lo, 0, build->key_bytes + build->key_used, n);
+    *off = (uint32_t)build->key_used;
+    *len = (uint32_t)n;
+    build->key_used += n;
+    return 0;
+}
+
+/* fence i's lo, as kept (a build with keys, i >= 1) */
+sp_key_t build_key(const zloc_build_t *build, size_t i)
+{
+    return sp_key_from_bytes(build->key_bytes + build->key_off[i], build->key_len[i]);
+}
+
+/*
+ * Append a fence: `leaf`, which starts at projected key lo_proj; its lo is kept only by a build with keys
+ * (a bucket's fit, for a segment: copies of key bytes, never the tree's own key handles).
+ */
+int build_add(zloc_build_t *build, node_t *leaf, uint64_t lo_proj, sp_key_t lo)
+{
+    if (build->count == build->cap && build_reserve(build, build->cap ? 2 * build->cap : 256)) return -1;
+    size_t i = build->count;
+    if (build->keys) {
+        uint32_t off = 0, len = 0;
+        if (build_copy_key(build, lo, &off, &len)) return -1;
+        build->key_off[i] = off;
+        build->key_len[i] = (uint8_t)len;
+    }
+    build->fences[i]     = (hint_fence_t){.lo = SP_KEY_MIN, .leaf = leaf};
+    build->fence_proj[i] = lo_proj;
+    build->dup[i]        = 0;
+    build->count++;
+    return 0;
+}
+
+/* a leaf in the bucket [start, end) starts where the fence before it does: fences [from, to) are its candidates */
+static int has_dup(const zloc_build_t *build, uint64_t start, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; i++)
+        if (build->dup[i] && build->fence_proj[i] >= start) return 1;
     return 0;
 }
 
@@ -124,7 +189,8 @@ int build_step(zloc_build_t *build, long *budget)
         *budget -= 3;                                       /* a bucket: about 10 ns (two short searches, one entry) */
 
         const uint64_t *proj = build->fence_proj;
-        if (inner >= SP_ZLOC_T && tab->depth < SP_ZLOC_MAXDEPTH && ZLOC_ON(SUBTABLES) && proj[past - 1] > proj[first]) {
+        if (inner >= SP_ZLOC_T && tab->depth < SP_ZLOC_MAXDEPTH && ZLOC_ON(SUBTABLES) && proj[past - 1] > proj[first] &&
+            !(build->dups && ZLOC_ON(SEGMENT) && has_dup(build, start, first - 1, past))) {
             /* crowded: a table of its own, fitted to those fences; filled next (it is on top of the stack) */
             zloc_tab_t *sub = build_table(build, proj[first], proj[past - 1], inner, build->fences[first - 1].leaf,
                                           tab->depth + 1, first, past);

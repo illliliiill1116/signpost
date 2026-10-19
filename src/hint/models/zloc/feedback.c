@@ -25,10 +25,8 @@
  *            its parent bucket.
  *   above / outside the lens  keys above the top table start a copy relay (copy.c); keys outside the
  *            lens' prefix, or a top table far too wide for the leaves, a whole-tree fit (fit.c).
- *   raise    a deepen that finds the bucket's leaves crowded but not apart (too few distinct starts) names the
- *            lowest node above them that covers the bucket instead (fit.c, publish_raised); landings through
- *            it are left alone, unless they fail; one that took steps (the node split since) finds it
- *            again, one in 16 (reraise).
+ *   segment  a deepen that finds the bucket's leaves crowded but not apart (some start at one projection)
+ *            makes the bucket a segment instead of a table (fit.c, publish_segment; seg.h).
  *   duty     while a relay or the seed is pending, one sampled operation in SP_ZLOC_RELAY_EVERY takes
  *            z->building and does a step.
  */
@@ -110,6 +108,7 @@ static void repair(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_whe
 {
     zloc_tab_t *tab = at->tab;
     uint64_t    held = SP_RD(tab->entry[at->bucket]);
+    if (hent_is_sub(held)) return;                          /* a segment (locate stops at one): not a leaf pair */
     if (obs->outcome == SP_OBS_WALKED && hent_next_at(held) && ((key_proj - at->start) >> tab->unit) >= hent_next_at(held))
         return;
     node_t     *leaf = obs->leaf;
@@ -179,18 +178,6 @@ static void above_top(hint_zloc_t *z, zloc_tab_t *top, uint64_t random)
     building_unlock(z);
 }
 
-/* reraise: a raised entry (fit.c) whose node no longer covers its bucket (it split since) names the node that does */
-static void reraise(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_where_t *at)
-{
-    zloc_tab_t *tab = at->tab;
-    uint64_t    old = SP_RD(tab->entry[at->bucket]);
-    if (hent_is_sub(old) || hent_next(old)) return;         /* (no longer a raised entry: those name one node) */
-    node_t  *n     = zloc_cover(t, zloc_lens(top), at->start, bucket_end(at->start, tab->shift));
-    uint64_t entry = n ? hent_make(at->start, tab->shift, node_number(n), 0, 0) : old;
-    if (entry != old && __atomic_compare_exchange_n(&tab->entry[at->bucket], &old, entry, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-        __atomic_fetch_add(&z->raised, 1, __ATOMIC_RELAXED);
-}
-
 /* deepen: the leaf-pair bucket at `at`, if crowded, becomes a table of its own */
 static void deepen(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_where_t *at)
 {
@@ -242,10 +229,6 @@ void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const h
 
     zloc_where_t at;
     if (!locate(top, key_proj, &at)) return;
-    if (obs->level && obs->outcome == SP_OBS_WALKED) {     /* a raised entry (fit.c) that served, but with steps: */
-        if (!at.above && ZLOC_ON(RAISE) && random % 16 == 0) reraise(z, t, top, &at);   /* its node, found again now and then */
-        return;
-    }
     if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, top, &at, obs, key_proj);
     int bad = obs->outcome == SP_OBS_FALLBACK || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
     if (!bad) return;

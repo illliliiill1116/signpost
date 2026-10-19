@@ -36,6 +36,24 @@ static sp_key_t lens_key(const zloc_lens_t *lens, uint64_t proj, uint8_t buf[SP_
     return sp_key_from_bytes(buf, len);
 }
 
+/*
+ * The smallest key of the bucket that starts at projection `start`: lens_key with the zero bytes at its end
+ * dropped (a projection pads a short key with zeros, so a key that ends there projects the same and is smaller).
+ * A segment's first route key: every key the bucket gets is at or above it.
+ */
+static sp_key_t bucket_key(const zloc_lens_t *lens, uint64_t start, uint8_t buf[SP_KEY_MAX_LEN])
+{
+    uint8_t  word[8];
+    size_t   len = lens->offset;
+    for (size_t i = 0; i < lens->offset; i++) buf[i] = (uint8_t)(lens->prefix[i / 8] >> (56 - 8 * (i % 8)));
+    for (int i = 0; i < 8; i++) word[i] = (uint8_t)(start >> (56 - 8 * i));
+    size_t used = 8;
+    while (used && !word[used - 1]) used--;
+    if (len + used > SP_KEY_MAX_LEN) used = SP_KEY_MAX_LEN - len;
+    memcpy(buf + len, word, used);
+    return sp_key_from_bytes(buf, len + used);
+}
+
 static int lens_eq(const zloc_lens_t *a, const zloc_lens_t *b)
 {
     return a->offset == b->offset && !memcmp(a->prefix, b->prefix, sizeof a->prefix);
@@ -76,7 +94,7 @@ void zloc_relay_drop(zloc_relay_t *relay)
 {
     if (relay->kind == ZLOC_COPY) free(relay->copy.dst);    /* alone: the sub-tables it holds still belong to src */
     build_drop(&relay->fit.build, 0);
-    free(relay->copy.dropped_subs);
+    free(relay->copy.dropped);
     memset(relay, 0, sizeof *relay);
 }
 
@@ -93,6 +111,7 @@ static void fit_init(hint_zloc_t *z, zloc_relay_t *relay, const zloc_bucket_t *t
         fit->target = *target;
         fit->phase  = ZLOC_WALK;
         fit->resume = target->start;
+        fit->build.keys = ZLOC_ON(SEGMENT);                 /* the leaves' lo, in case it becomes a segment */
         memcpy(&fit->lens, zloc_lens(__atomic_load_n(&z->top, __ATOMIC_ACQUIRE)), sizeof fit->lens);
         return;
     }
@@ -100,10 +119,7 @@ static void fit_init(hint_zloc_t *z, zloc_relay_t *relay, const zloc_bucket_t *t
     fit->target = (zloc_bucket_t){.start = 0, .end = UINT64_MAX};
     fit->phase  = ZLOC_PROBE;
     relay->src  = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
-    size_t cap = SP_RD(z->leaves) + SP_RD(z->leaves) / 4 + 256;   /* room for every leaf at once: growing a big array copies it */
-    fit->build.fences     = malloc(cap * sizeof *fit->build.fences);
-    fit->build.fence_proj = malloc(cap * sizeof *fit->build.fence_proj);
-    fit->build.cap = fit->build.fences && fit->build.fence_proj ? cap : 0;
+    build_reserve(&fit->build, SP_RD(z->leaves) + SP_RD(z->leaves) / 4 + 256);   /* room for every leaf at once: growing a big array copies it */
 }
 
 void zloc_fit_whole(hint_zloc_t *z)
@@ -133,6 +149,9 @@ int zloc_fit_running(const hint_zloc_t *z, const zloc_bucket_t *target)
  *     target              start                    end
  *     fences     [0] = B: the last leaf starting at or below start (it holds start; its lo is not kept)
  *                [1] = C, [2] = D, [3] = E: every leaf starting strictly inside, in order
+ *
+ * A leaf that starts where the fence before it does (dup) sets that fence's dup flag; a build with keys (a
+ * bucket's fit) keeps it as a fence too, for a segment, and the lo of F, the first leaf past end, as the bound.
  */
 static int fit_walk(zloc_fit_t *fit, struct sp *t, long *budget)
 {
@@ -156,18 +175,32 @@ static int fit_walk(zloc_fit_t *fit, struct sp *t, long *budget)
         *budget -= 16 + 4 * (long)nkids;
         for (size_t i = 0; i < nkids; i++) {
             uint64_t lo_proj = zloc_start_lens(&fit->lens, kids[i].lo);
-            if (zloc_proj_lens(&fit->lens, kids[i].lo) >= end) return 1;   /* by lo's projection: where its keys land */
+            if (zloc_proj_lens(&fit->lens, kids[i].lo) >= end) {   /* by lo's projection: where its keys land */
+                if (build->keys && build_copy_key(build, kids[i].lo, &build->bound_off, &build->bound_len)) return -1;
+                build->has_bound = build->keys;
+                return 1;
+            }
             if (!build->count || lo_proj <= start) {        /* the leaf that holds start: the last one starting at or below it */
-                if (!build->count && build_add(build, kids[i].leaf, 0)) return -1;
+                if (!build->count && build_add(build, kids[i].leaf, 0, SP_KEY_MIN)) return -1;
                 build->fences[0] = (hint_fence_t){.lo = SP_KEY_MIN, .leaf = kids[i].leaf};
                 continue;
             }
             fit->walked++;
-            uint64_t prev = build->count == 1 ? start : build->fence_proj[build->count - 1];
-            if (lo_proj <= prev) continue;                  /* out of order: read across a change (or one projection) */
-            if (build_add(build, kids[i].leaf, lo_proj)) return -1;
+            size_t   last = build->count - 1;
+            uint64_t prev = last ? build->fence_proj[last] : start;
+            if (lo_proj < prev || (lo_proj == prev && !last)) continue;   /* out of order: read across a change */
+            if (lo_proj == prev) {                          /* starts where fence `last` does: no projection tells them apart */
+                if (!build->dup[last]) build->dups++;
+                build->dup[last] = 1;
+                if (!build->keys || !sp_key_lt(build_key(build, last), kids[i].lo)) continue;   /* kept, ordered by its bytes */
+            }
+            if (build_add(build, kids[i].leaf, lo_proj, kids[i].lo)) return -1;
         }
         uint64_t hi_proj = zloc_proj_lens(&fit->lens, parent_node.hi);   /* (lo's projection, as above: not its start) */
+        if (parent_node.next && hi_proj >= end && build->keys) {   /* the next node's first leaf is past end: the bound */
+            if (build_copy_key(build, parent_node.hi, &build->bound_off, &build->bound_len)) return -1;
+            build->has_bound = 1;
+        }
         if (!parent_node.next || hi_proj >= end) return 1;
         fit->resume    = hi_proj;                           /* the next level-1 node starts where this one ends */
         fit->walk_node = parent = parent_node.next;
@@ -239,7 +272,7 @@ static uint64_t *find_entry(zloc_tab_t *tab, const zloc_bucket_t *target)
         if (tab->depth == target->depth)                    /* the table it was in: same width, same bucket start */
             return tab->shift == target->shift && zloc_bucket_start(tab, bucket) == start ? &tab->entry[bucket] : NULL;
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);
-        if (!hent_is_sub(entry)) return NULL;
+        if (!hent_is_sub(entry) || hent_is_seg(entry)) return NULL;
         tab = hent_sub_ptr(entry);
     }
     return NULL;
@@ -278,38 +311,27 @@ static int publish_bucket(hint_zloc_t *z, zloc_fit_t *fit)
 }
 
 /*
- * A crowded bucket whose leaves the projection cannot tell apart: SP_ZLOC_T or more of them in it, but too
- * few distinct starts for a table (keys that share their 8 bytes past the lens' offset, as the pages of one
- * site do). No table can do better than the tree there, so the entry names the lowest node above the leaves
- * that covers the whole bucket, and a landing goes down from it (as many levels as it is high, instead of
- * a walk along the leaves and a descent from the root). A valid start: it covers the bucket's start.
- * zloc_cover finds that node; a split may later leave it short of the bucket's end, and feedback finds it
- * again (feedback.c, reraise).
+ * A crowded bucket whose leaves the projection cannot tell apart (some start at one projection: the pages of
+ * one site, titles that begin alike) gets a segment (seg.h): a small directory of its leaves that compares key
+ * bytes, made from the fit's fences and their copied lo. It replaces the bucket's leaf pair (deepen), or the
+ * segment it had (a refit of it), unless the bucket changed meanwhile.
  */
-node_t *zloc_cover(struct sp *t, const zloc_lens_t *lens, uint64_t start, uint64_t end)
+static int publish_segment(hint_zloc_t *z, zloc_fit_t *fit)
 {
     uint8_t     buf[SP_KEY_MAX_LEN];
-    sp_key_t    from = lens_key(lens, start, buf);
-    node_t     *n = NULL;
-    hint_node_t node;
-    for (unsigned level = 1; level < SP_MAX_HEIGHT; level++) {
-        node_t *c = sp_node_cover(t, from, level);
-        if (!c || !sp_node_read(t, c, &node) || node.level != level) break;
-        n = c;
-        if (!node.next || zloc_proj_lens(lens, node.hi) >= end) break;   /* it covers the whole bucket */
+    zloc_seg_t *seg = zloc_seg_build(&fit->build, bucket_key(&fit->lens, fit->target.start, buf));
+    if (!seg) return 0;
+    zloc_tab_t *top  = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
+    uint64_t   *slot = top && lens_eq(zloc_lens(top), &fit->lens) ? find_entry(top, &fit->target) : NULL, entry;
+    if (!slot || !hent_make_ptr(seg, 1, &entry)) { zloc_seg_free(seg); return 0; }
+    uint64_t old  = SP_RD_ACQ(*slot);
+    int      same = fit->target.old_entry ? old == fit->target.old_entry : !hent_is_sub(old);
+    if (!same || !__atomic_compare_exchange_n(slot, &old, entry, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        zloc_seg_free(seg);                                 /* never published: no reader has it */
+        return 0;
     }
-    return n;
-}
-
-static int publish_raised(hint_zloc_t *z, struct sp *t, zloc_fit_t *fit)
-{
-    node_t     *n   = zloc_cover(t, &fit->lens, fit->target.start, fit->target.end);
-    zloc_tab_t *top = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
-    uint64_t   *slot = n && top && lens_eq(zloc_lens(top), &fit->lens) ? find_entry(top, &fit->target) : NULL;
-    if (!slot) return 0;
-    uint64_t old = SP_RD_ACQ(*slot), entry = hent_make(fit->target.start, fit->target.shift, node_number(n), 0, 0);
-    if (hent_is_sub(old) || !__atomic_compare_exchange_n(slot, &old, entry, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return 0;
-    __atomic_fetch_add(&z->raised, 1, __ATOMIC_RELAXED);
+    if (hent_is_sub(old)) zloc_retire_entry(old);
+    __atomic_fetch_add(&z->segments, 1, __ATOMIC_RELAXED);
     return 1;
 }
 
@@ -346,12 +368,12 @@ int zloc_fit_step(hint_zloc_t *z, zloc_relay_t *relay, struct sp *t, long budget
                 fit->fence_at = 0;
             } else {
                 fit->phase = ZLOC_BUILD;
-                if ((rc = setup_bucket(fit))) {
-                    if (rc > 0 && !fit->target.old_entry && fit->walked >= SP_ZLOC_T && ZLOC_ON(RAISE))
-                        publish_raised(z, t, fit);          /* crowded, but not apart: a node above the leaves */
+                if (fit->build.dups && fit->build.keys) {   /* crowded, but not apart: a segment */
+                    publish_segment(z, fit);
                     zloc_relay_drop(relay);
                     return 1;
                 }
+                if (setup_bucket(fit)) { zloc_relay_drop(relay); return 1; }
             }
             break;
         }

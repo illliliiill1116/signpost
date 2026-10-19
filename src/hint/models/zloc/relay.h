@@ -18,9 +18,21 @@ typedef struct {
 
 typedef struct {
     const zloc_lens_t *lens;     /* the lens a top table gets */
-    hint_fence_t *fences;        /* fences[0] holds the range's start, fences[1..] start inside it, strictly increasing */
-    uint64_t     *fence_proj;    /* their projected starts; fence_proj[0] = 0 */
+    hint_fence_t *fences;        /* fences[0] holds the range's start, fences[1..] start inside it, in order */
+    uint64_t     *fence_proj;    /* their projected starts; fence_proj[0] = 0. Strictly increasing, but where a
+                                    leaf started where the fence before it does (dup: a segment's leaves) */
+    uint8_t      *dup;           /* dup[i]: the leaf after fence i started at the same projection (kept as a
+                                    fence of its own only with keys) */
     size_t        count, cap;
+    size_t        dups;          /* fences with dup set */
+    /* keys (a bucket's fit, for a segment): every fence's lo from fence 1 on, copied; the bound past the range */
+    int           keys;          /* kept at all */
+    uint8_t      *key_bytes;
+    size_t        key_used, key_cap;
+    uint32_t     *key_off;       /* per fence */
+    uint8_t      *key_len;
+    int           has_bound;     /* bound_off / bound_len: the lo of the first leaf whose keys are past the range */
+    uint32_t      bound_off, bound_len;
     zloc_frame_t  stack[SP_ZLOC_MAXDEPTH + 2];
     unsigned      nframes;       /* frames on the stack */
     zloc_tab_t   *root;
@@ -48,10 +60,10 @@ typedef struct {
     uint64_t    skip;       /* dst bucket j is src bucket skip + j (src buckets below skip are dropped) */
     uint64_t    nbuckets;   /* dst's */
     uint64_t    filled;     /* dst buckets [0, filled) are done */
-    uint64_t    dropped;    /* src buckets [0, dropped) have been searched for sub-tables to retire */
+    uint64_t    dropped_to; /* src buckets [0, dropped_to) have been searched for pointers to retire */
     int         seeking;    /* skip is still being sought */
-    void      **dropped_subs;          /* sub-tables of dropped buckets: retired at publish */
-    size_t      ndropped_subs, cap_dropped_subs;
+    uint64_t   *dropped;               /* the pointer entries (sub-tables, segments) of dropped buckets: retired at publish */
+    size_t      ndropped, cap_dropped;
 } zloc_copy_t;
 
 /* the fit relay (fit.c): a table fitted to the leaves of a range */

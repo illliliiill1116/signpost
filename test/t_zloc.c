@@ -22,7 +22,7 @@ static uint64_t rnd(uint64_t *s)
     return *s;
 }
 
-typedef struct { size_t tables, entries, named, subs; uint64_t bytes; unsigned depth; } census_t;
+typedef struct { size_t tables, entries, named, subs, segs, slots; uint64_t bytes; unsigned depth; } census_t;
 
 static size_t tbytes(uint64_t nb, unsigned depth)          /* a top table carries its lens */
 {
@@ -35,8 +35,7 @@ static const zloc_tab_t *g_top;                             /* the hierarchy bei
  * What a phase can claim of every entry. ANY: deletes free leaves, so an entry may name a node that died
  * and was used again. LIVE: it names a live leaf; a relay may have read a leaf's range before a shift
  * moved its start up (zloc.h: a relay misses later events), so that start may be above the entry's keys.
- * STARTS: also at or below them; holds where no relay or repair ran since a fit, the events alone. An
- * entry's leaf field may name a node above the leaves (a raised entry, fit.c): it too starts at or below.
+ * STARTS: also at or below them; holds where no relay or repair ran since a fit, the events alone.
  */
 enum { ANY, LIVE, STARTS };
 
@@ -50,10 +49,60 @@ static int starts_below(sp_t *t, uint32_t i, uint64_t kp, int claim, const char 
     CHECK(ok || claim == ANY, "%s at %llx: names a node that is not live", what, (unsigned long long)at);
     if (!ok) return 0;
     if (claim == ANY) return 1;
-    CHECK(nn.level == 0 || !strcmp(what, "leaf field"), "%s at %llx: names a node above the leaves", what, (unsigned long long)at);   /* (raised: fit.c) */
+    CHECK(nn.level == 0, "%s at %llx: names a node above the leaves", what, (unsigned long long)at);
     CHECK(claim < STARTS || zloc_proj(g_top, nn.lo) <= kp, "%s at %llx: names a node that starts at %llx, above %llx", what,
           (unsigned long long)at, (unsigned long long)zloc_proj(g_top, nn.lo), (unsigned long long)kp);
     return 1;
+}
+
+static sp_key_t seg_route(const zloc_seg_t *seg, uint64_t slot)
+{
+    return sp_key_from_bytes(seg->arena + seg->key_off[slot], seg->key_len[slot]);
+}
+
+/*
+ * A segment serving keys from `first` (projected) on: route keys strictly increasing over the bottom slots, the
+ * first one projecting at or below `first`; every head the route key's bytes from its node's prefix; every
+ * slot's leaf (as far as `claim` goes) starting at or below its route key, which is what makes it a valid start.
+ */
+static void check_seg(sp_t *t, const zloc_seg_t *seg, uint64_t first, int claim, census_t *c)
+{
+    c->segs++;
+    c->bytes += seg->bytes;
+    CHECK(!(seg->version & 1) && !seg->lock, "segment at %llx: left locked", (unsigned long long)first);
+    CHECK(seg->levels >= 1 && seg->levels <= ZLOC_SEG_LEVELS && seg->nodes[seg->levels - 1] == 1, "segment at %llx: %u levels",
+          (unsigned long long)first, seg->levels);
+    sp_key_t prev = SP_KEY_MIN;
+    for (uint32_t j = 0; j < seg->nodes[0]; j++) {
+        uint32_t node = seg->first_node[0] + j, used = seg->count[j];
+        CHECK(used >= 1 && used <= ZLOC_SEG_F, "segment at %llx: bottom node %u holds %u", (unsigned long long)first, j, used);
+        for (uint32_t i = 0; i < used; i++) {
+            uint64_t slot = (uint64_t)j * ZLOC_SEG_F + i;
+            sp_key_t r = seg_route(seg, slot);
+            if (slot) CHECK(sp_key_lt(prev, r), "segment at %llx: route keys out of order at slot %llu", (unsigned long long)first, (unsigned long long)slot);
+            else      CHECK(zloc_proj(g_top, r) <= first, "segment at %llx: its first route key is above it", (unsigned long long)first);
+            CHECK(seg->head[node][i] == sp_key_head(r, seg->pfx[node]), "segment at %llx: slot %llu's head", (unsigned long long)first,
+                  (unsigned long long)slot);
+            prev = r;
+            c->slots++;
+            node_t *n = node_from_index(seg->leaf[slot]);
+            hint_node_t nn;
+            int ok = n && sp_node_read(t, n, &nn);
+            CHECK(ok || claim == ANY, "segment at %llx: slot %llu names a node that is not live", (unsigned long long)first, (unsigned long long)slot);
+            if (!ok || claim == ANY) continue;
+            c->named++;
+            CHECK(nn.level == 0, "segment at %llx: slot %llu names a node above the leaves", (unsigned long long)first, (unsigned long long)slot);
+            CHECK(claim < STARTS || sp_key_le(nn.lo, r), "segment at %llx: slot %llu names a leaf that starts above its route key",
+                  (unsigned long long)first, (unsigned long long)slot);
+        }
+    }
+    for (unsigned k = 1; k < seg->levels; k++)              /* an upper entry: its child's first route key */
+        for (uint32_t j = 0; j < seg->nodes[k]; j++)
+            for (uint32_t i = 0; i < ZLOC_SEG_F && (uint64_t)j * ZLOC_SEG_F + i < seg->nodes[k - 1]; i++) {
+                uint64_t e = (uint64_t)j * ZLOC_SEG_F + i, node = seg->first_node[k] + j;
+                CHECK(seg->head[node][i] == sp_key_head(seg_route(seg, (e << (4 * (k - 1))) * ZLOC_SEG_F), seg->pfx[node]),
+                      "segment at %llx: level %u entry %llu's head", (unsigned long long)first, k, (unsigned long long)e);
+            }
 }
 
 /* a table serving the keys [lo, hi) of its parent (the top table: its own range) */
@@ -75,6 +124,10 @@ static void check_tab(sp_t *t, const zloc_tab_t *tab, uint64_t lo, uint64_t hi, 
         uint64_t s = tab->base + (b << tab->shift), e = tab->entry[b];
         uint64_t end = s + ((uint64_t)1 << tab->shift);
         c->entries++;
+        if (hent_is_seg(e)) {
+            check_seg(t, hent_sub_ptr(e), s > lo ? s : lo, claim, c);
+            continue;
+        }
         if (hent_is_sub(e)) {
             c->subs++;
             /* keys of this bucket that reach it: [max(s, lo), min(end, hi)), or past its range up to hi for the last one */
@@ -106,8 +159,8 @@ static census_t check_model(sp_t *t, int claim, int dense, const char *phase)
     hint_zloc_stats(h, &st);
     CHECK(c.bytes == st.bytes, "%s: %llu bytes reported, %llu in the tables", phase,
           (unsigned long long)st.bytes, (unsigned long long)c.bytes);
-    printf("  %-14s leaves=%-6llu tables=%-5zu subs=%-5zu entries=%-7zu depth=%u | builds=%llu relays=%llu refits=%llu deepened=%llu%s\n",
-           phase, (unsigned long long)h->leaves, c.tables, c.subs, c.entries, c.depth, (unsigned long long)h->rebuilds,
+    printf("  %-14s leaves=%-6llu tables=%-5zu subs=%-5zu segs=%-4zu entries=%-7zu depth=%u | builds=%llu relays=%llu refits=%llu deepened=%llu%s\n",
+           phase, (unsigned long long)h->leaves, c.tables, c.subs, c.segs, c.entries, c.depth, (unsigned long long)h->rebuilds,
            (unsigned long long)h->relays, (unsigned long long)h->refits, (unsigned long long)h->deepened,
            h->relay.kind ? " (relay running)" : "");
     return c;
@@ -173,6 +226,49 @@ static void test_lens(uint64_t *s)
     CHECK(missed == 0, "lens: %zu lookups missed", missed);
     CHECK(h->top && h->top->lens_off == 0, "lens: offset still %u with keys outside the prefix", h->top ? h->top->lens_off : 0);
     check_model(t, LIVE, 1, "lens outside");
+    char err[200];
+    CHECK(sp_check(t, NULL, err, sizeof err) == 0, "%s", err);
+    sp_free(t);
+    free(rec);
+}
+
+/*
+ * Keys whose leaves the projection cannot tell apart: many sites, the pages of each sharing the 8 bytes past the
+ * lens' offset ("site0042"), so a site's leaves all start at one projection. Their buckets must become segments,
+ * every lookup find its key, and every slot name a leaf at or below its route key; then more pages arrive (the
+ * segments go stale: still valid starts).
+ */
+static void test_segments(uint64_t *s)
+{
+    enum { SITES = 300, PAGES = 800, N = SITES * PAGES };
+    lrec_t *rec = calloc(2 * N, sizeof *rec);
+    sp_t *t = sp_new(lrec_key, NULL);
+    hint_zloc_t *h = &t->hint;
+    size_t n = 0, missed = 0;
+    for (size_t i = 0; i < 2 * N; i++) {                    /* sites in random order, pages in random order */
+        lrec_t *r = &rec[i];
+        unsigned site = (unsigned)(rnd(s) % SITES), page = (unsigned)(rnd(s) % 100000000);
+        r->len = (uint8_t)snprintf((char *)r->b, sizeof r->b, "https://www.site%04u/p/%08u", site, page);
+    }
+    for (; n < N; n++) sp_put(t, rec[n].b, rec[n].len, (uint64_t)(uintptr_t)&rec[n], NULL);
+    for (size_t i = 0; i < 8 * N; i++) {
+        const lrec_t *r = &rec[rnd(s) % n];
+        uint64_t v;
+        missed += !(sp_get(t, r->b, r->len, &v) == 1 && ((const lrec_t *)(uintptr_t)v)->len == r->len &&
+                    !memcmp(((const lrec_t *)(uintptr_t)v)->b, r->b, r->len));
+    }
+    census_t c = check_model(t, LIVE, 1, "segments");
+    CHECK(c.segs > 0 && h->segments > 0, "segments: none made for leaves that share their starts");
+    CHECK(c.slots > (size_t)h->leaves / 2, "segments: %zu slots for %llu leaves", c.slots, (unsigned long long)h->leaves);
+    for (; n < 2 * N; n++) sp_put(t, rec[n].b, rec[n].len, (uint64_t)(uintptr_t)&rec[n], NULL);   /* splits inside them */
+    for (size_t i = 0; i < 4 * N; i++) {
+        const lrec_t *r = &rec[rnd(s) % n];
+        uint64_t v;
+        missed += !(sp_get(t, r->b, r->len, &v) == 1 && ((const lrec_t *)(uintptr_t)v)->len == r->len &&
+                    !memcmp(((const lrec_t *)(uintptr_t)v)->b, r->b, r->len));
+    }
+    CHECK(missed == 0, "segments: %zu lookups missed", missed);
+    check_model(t, LIVE, 1, "segments grown");
     char err[200];
     CHECK(sp_check(t, NULL, err, sizeof err) == 0, "%s", err);
     sp_free(t);
@@ -278,6 +374,7 @@ int main(void)
     sp_free(t);
 
     test_lens(&s);
+    test_segments(&s);
     test_events(&s);
     return TEST_DONE();
 }
