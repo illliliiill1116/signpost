@@ -289,7 +289,7 @@ the URLs, 2.2 MB on the titles), read on ties only. Every sampled landing was on
 oracle's own DRAM slot costs as much as the directory). Fills a URL get: L2 10.6 -> 5.1, L3 15.4 -> 9.3,
 DRAM 6.3 -> 5.9 (the leaf and the record stay). Fanout 32 is the same speed with more instructions. Not
 measured yet: anything but one-thread gets on a static tree. A real model has to hold key bytes (models
-hold projections today, [D4]) and keep up with splits; its design is in docs/strdir.md.
+hold projections today, [D4]) and keep up with splits; the design (a segment entry in zloc, where many leaves start at one projection) is in docs/strdir.md.
 
 **[D5]** The fixed-width integer build (`SP_KEY_BITS=32|64`) is retired: integers are 8-byte keys.
 (A 32-bit build would only save memory that the leaf layout design addresses anyway.)
