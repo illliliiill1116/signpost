@@ -18,7 +18,7 @@
  */
 /*
  * Concurrency model (the contract every later layer relies on; implemented in
- * walk.h, get.c, put.c, del.c, scan.c):
+ * walk.h, smo.h, get.c, put.c, split.c, shift.c, del.c, scan.c):
  *
  *  - Readers take no locks and write nothing. They walk down with version
  *    validation (descend), read a leaf optimistically, and validate it.
@@ -34,7 +34,7 @@
  *    order to get wrong). The split then runs to completion under those locks,
  *    so the tree is structurally consistent whenever a lock is released.
  *  - Before a full leaf splits, it gives entries to a neighbour under the same
- *    parent with room (put.c, leaf_shift): the same all-or-nothing upgrade
+ *    parent with room (shift.c): the same all-or-nothing upgrade
  *    takes the leaf, the neighbour and the parent; the boundary between the
  *    two leaves moves, in both fences and in the parent's separator. No node
  *    appears or goes, so separators above the parent are untouched.
@@ -107,13 +107,19 @@ struct sp {
 #endif
 };
 
+/* a key the public API is given (signpost.h): 1..SP_KEY_MAX_LEN bytes at a pointer a key can hold, 8 bytes without key_of */
+static inline int key_arg_ok(const sp_t *t, const void *key, size_t len)
+{
+    return len >= 1 && len <= SP_KEY_MAX_LEN && sp_key_ptr_ok(key) && (t->kf || len == 8);
+}
+
 /* check.c: verify every structural invariant; returns 0 or -1 with a message in err */
 typedef struct {
     unsigned height;
     size_t   nodes[SP_MAX_HEIGHT];   /* per level */
     size_t   keys;                   /* entries in the leaves */
     size_t   unlinked;               /* leaves unlinked since the tree was created */
-    size_t   shifted;                /* full leaves that gave entries to a neighbour (put.c, leaf_shift) */
+    size_t   shifted;                /* full leaves that gave entries to a neighbour (shift.c) */
 } sp_stats_t;
 int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen);
 

@@ -220,6 +220,13 @@ static inline void node_leaf_heads_at(node_t *n, const sp_kfn_t *kf, unsigned p)
     SP_WR(n->pfx, (uint16_t)p);
 }
 
+/* leaf of a tree with key_of, locked or private, whose range has just narrowed: new heads if it wants them */
+static inline void node_leaf_heads_update(node_t *n, const sp_kfn_t *kf)
+{
+    unsigned common = (unsigned)sp_key_cpl(n->lo, n->hi);
+    if (node_leaf_wants_heads(n, common)) node_leaf_heads_at(n, kf, common);
+}
+
 /*
  * Leaf, locked: its prefix length becomes p (smaller; its fences have just widened). The bytes [p, pfx)
  * that every key shared go back in front of each head; they are the lower fence's (it is unchanged and

@@ -1,6 +1,4 @@
 /* get.c -- point lookup */
-#include <stdio.h>
-#include <stdlib.h>
 #include "tree/tree.h"
 #include "tree/walk.h"
 
@@ -82,6 +80,6 @@ int sp_get_u64(sp_t *t, uint64_t key, uint64_t *val) { return get_valid(t, sp_ke
 
 int sp_get(sp_t *t, const void *key, size_t len, uint64_t *val)
 {
-    if (len < 1 || len > SP_KEY_MAX_LEN || !sp_key_ptr_ok(key) || (!t->kf && len != 8)) return -1;
+    if (!key_arg_ok(t, key, len)) return -1;
     return get_valid(t, sp_key_from_bytes(key, len), val);      /* len 1..max and a good pointer: a valid key */
 }

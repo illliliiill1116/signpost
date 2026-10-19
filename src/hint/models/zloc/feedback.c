@@ -71,6 +71,18 @@ static int count_bad(zloc_tab_t *tab, uint64_t random, uint64_t threshold)
     return 1;
 }
 
+/* a bad landing: 2+ steps right, or it gave up walking */
+static int bad_landing(const hint_obs_t *obs)
+{
+    return obs->outcome == SP_OBS_FALLBACK || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
+}
+
+/* a fit of target may start: no copy relay (it moves sub-tables: wait) and no fit of that bucket running. Holding z->building. */
+static int may_fit(const hint_zloc_t *z, const zloc_bucket_t *target)
+{
+    return z->relay.kind != ZLOC_COPY && !zloc_fit_running(z, target);
+}
+
 /* ---- duty: the relay's steps ---- */
 
 static __thread uint32_t sampled_hits;               /* per-thread sampling of hits while there is duty */
@@ -185,7 +197,7 @@ static void deepen(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_whe
 {
     if (!building_trylock(z)) return;
     zloc_bucket_t target = bucket_of(at->tab, at->bucket, 0);
-    if (z->relay.kind != ZLOC_COPY && !zloc_fit_running(z, &target)) {   /* a copy moves sub-tables: wait */
+    if (may_fit(z, &target)) {
         uint64_t old = SP_RD_ACQ(at->tab->entry[at->bucket]);
         if (!hent_is_sub(old) &&
             (!ZLOC_ON(CROWDED) || crowded(t, top, target.start, target.end, node_from_index(hent_leaf(old)))))
@@ -199,11 +211,11 @@ static void refit_segment(hint_zloc_t *z, struct sp *t, const zloc_where_t *at, 
                           uint64_t random)
 {
     zloc_seg_t *seg = hent_sub_ptr(entry);
-    int bad = obs->outcome == SP_OBS_FALLBACK || obs->outcome == SP_OBS_REJECTED || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
+    int bad = bad_landing(obs) || obs->outcome == SP_OBS_REJECTED;   /* (a segment's leaf rejected: it is stale too) */
     if (!SP_RD(seg->stale) && !(bad && count_bad(at->tab, random, 8))) return;
     if (!building_trylock(z)) return;
     zloc_bucket_t target = bucket_of(at->tab, at->bucket, entry);
-    if (z->relay.kind != ZLOC_COPY && !zloc_fit_running(z, &target) && SP_RD_ACQ(at->tab->entry[at->bucket]) == entry) {
+    if (may_fit(z, &target) && SP_RD_ACQ(at->tab->entry[at->bucket]) == entry) {
         SP_WR(seg->stale, 0);                               /* one try per change it missed: a fit that cannot publish is not retried at once */
         zloc_fit_bucket(z, t, target, 0);
     }
@@ -221,7 +233,7 @@ static void refit(hint_zloc_t *z, struct sp *t, const zloc_where_t *at, uint64_t
     if (!at->parent || !count_bad(sub, random, threshold) || !building_trylock(z)) return;
     uint64_t      old    = SP_RD_ACQ(at->parent->entry[at->parent_bucket]);
     zloc_bucket_t target = bucket_of(at->parent, at->parent_bucket, old);
-    if (z->relay.kind != ZLOC_COPY && hent_is_sub(old) && hent_sub_ptr(old) == sub && !zloc_fit_running(z, &target))
+    if (hent_is_sub(old) && hent_sub_ptr(old) == sub && may_fit(z, &target))
         zloc_fit_bucket(z, t, target, sub->nbuckets / SP_ZLOC_BPL > SP_ZLOC_DEEPEN_CAP / 2);
     building_unlock(z);
 }
@@ -253,8 +265,7 @@ void hint_zloc_feedback_slow(hint_zloc_t *z, struct sp *t, sp_key_t key, const h
         return;
     }
     if (obs->leaf && !at.above && ZLOC_ON(REPAIR)) repair(z, t, top, &at, obs, key_proj);
-    int bad = obs->outcome == SP_OBS_FALLBACK || (obs->outcome == SP_OBS_WALKED && obs->hops >= 2);
-    if (!bad) return;
+    if (!bad_landing(obs)) return;
     if (at.above) { if (ZLOC_ON(REFIT)) refit(z, t, &at, random); }
     else if (ZLOC_ON(DEEPEN)) deepen(z, t, top, &at);
 }

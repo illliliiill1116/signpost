@@ -1,4 +1,4 @@
-/* tree.c -- create and destroy. The operations live in get.c, put.c, del.c, scan.c. */
+/* tree.c -- create and destroy. The operations live in get.c, put.c (split.c, shift.c), del.c, scan.c. */
 #include "tree/tree.h"
 #include "tree/walk.h"
 

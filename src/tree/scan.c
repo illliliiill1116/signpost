@@ -1,6 +1,4 @@
 /* scan.c -- range scan along the leaf chain */
-#include <stdio.h>
-#include <stdlib.h>
 #include "tree/tree.h"
 #include "tree/walk.h"
 

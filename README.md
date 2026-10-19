@@ -16,7 +16,7 @@ Each directory depends only on the ones above it in this list.
 | `src/node/` | node layout and in-node operations (search, insert, shift, split) | base |
 | `src/mem/` | type-stable node arena and epoch-based reclamation | base, node |
 | `src/hint/` | hint interface (`hint.h`) and the models behind it (`models/`) | base, node |
-| `src/tree/` | the index itself: `tree.c` create/destroy, `walk.h` descent and hint landing, `get.c` `put.c` `del.c` `scan.c`, `check.c` invariant checker | all of the above |
+| `src/tree/` | the index itself: `tree.c` create/destroy, `walk.h` descent and hint landing, `get.c` `put.c` `del.c` `scan.c`, `smo.h` `split.c` `shift.c` structure changes, `check.c` invariant checker | all of the above |
 | `include/` | the public API, `signpost.h` | |
 | `eval/` | hint evaluation: scenarios, scoring standard, regression baseline (`make eval`) | all of the above |
 | `test/` | one program per layer (`t_*.c`), auto-discovered | |

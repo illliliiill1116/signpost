@@ -54,30 +54,32 @@ void hint_zloc_stats(hint_zloc_t *z, hint_stats_t *st)
     st->repairs  = z->repairs + z->refits + z->relays + z->deepened + z->segments;
 }
 
+/* *items with room for one more of `size` bytes past `count` (*cap grows when it must), NULL if out of memory */
+static void *grow(void *items, size_t count, size_t *cap, size_t size)
+{
+    if (count < *cap) return items;
+    size_t grown = *cap ? 2 * *cap : 16;
+    void  *moved = realloc(items, grown * size);
+    if (moved) *cap = grown;
+    return moved;
+}
+
 /* append item to the growing array *items (count used of cap); -1 if out of memory */
 int zloc_push(void ***items, size_t *count, size_t *cap, void *item)
 {
-    if (*count == *cap) {
-        size_t grown = *cap ? 2 * *cap : 16;
-        void **moved = realloc(*items, grown * sizeof *moved);
-        if (!moved) return -1;
-        *items = moved;
-        *cap = grown;
-    }
-    (*items)[(*count)++] = item;
+    void **room = grow(*items, *count, cap, sizeof *room);
+    if (!room) return -1;
+    *items = room;
+    room[(*count)++] = item;
     return 0;
 }
 
 /* the same for an array of words */
 int zloc_push_word(uint64_t **items, size_t *count, size_t *cap, uint64_t item)
 {
-    if (*count == *cap) {
-        size_t grown = *cap ? 2 * *cap : 16;
-        uint64_t *moved = realloc(*items, grown * sizeof *moved);
-        if (!moved) return -1;
-        *items = moved;
-        *cap = grown;
-    }
-    (*items)[(*count)++] = item;
+    uint64_t *room = grow(*items, *count, cap, sizeof *room);
+    if (!room) return -1;
+    *items = room;
+    room[(*count)++] = item;
     return 0;
 }

@@ -55,7 +55,7 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
  *
  * A node splits at its median, so both halves hold >= CAP/2 entries, and a
  * new level appears only when a root that is full splits. (The last node of a
- * level may split 90/10, tree/put.c split_point: then the new last node is the
+ * level may split 90/10, tree/split.c split_point: then the new last node is the
  * small one, and every node off the right edge, the first child's whole subtree
  * among them, still holds >= CAP/2.)
  * Nodes are named by SP_ARENA_BITS-bit indices, so at most 2^SP_ARENA_BITS of

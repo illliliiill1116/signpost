@@ -86,7 +86,13 @@ void zloc_retire_alone(zloc_tab_t *tab);   /* the array alone: its sub-tables an
 void zloc_retire_tree(zloc_tab_t *tab);    /* with every sub-table and segment below it */
 void zloc_retire_entry(uint64_t entry);    /* what a pointer entry points to (a sub-table with everything below it, or a segment) */
 
-/* seg.c */
+/* lens.c */
+void     zloc_lens_probe(struct sp *t, zloc_lens_t *lens);   /* a whole-tree fit's lens, from the smallest and largest key */
+int      zloc_lens_eq(const zloc_lens_t *a, const zloc_lens_t *b);
+sp_key_t zloc_lens_key(const zloc_lens_t *lens, uint64_t proj, uint8_t buf[SP_KEY_MAX_LEN]);          /* the smallest key projecting to proj */
+sp_key_t zloc_lens_bucket_key(const zloc_lens_t *lens, uint64_t start, uint8_t buf[SP_KEY_MAX_LEN]);  /* the smallest key of the bucket at start */
+
+/* seg.c, seg_edit.c */
 zloc_seg_t *zloc_seg_build(const zloc_build_t *build, sp_key_t first);   /* from a bucket fit's fences and keys; first: route key 0 */
 void        zloc_seg_free(void *seg);
 int         zloc_seg_insert(zloc_seg_t *seg, node_t *left, node_t *right, sp_key_t lo);   /* events: (lo, right) after left's slot */

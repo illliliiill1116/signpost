@@ -1,7 +1,5 @@
 /* del.c -- delete, and unlinking of emptied leaves */
-#include <stdio.h>
-#include <stdlib.h>
-#include "tree/tree.h"
+#include "tree/smo.h"
 #include "tree/walk.h"
 
 /*
@@ -38,13 +36,7 @@ static int leaf_unlink(sp_t *t, node_t **path, uint64_t *versions, uint64_t *old
     /* the parent unchanged since versions[1] and left unchanged since left_version: left is still dead's left sibling */
     vlock_t *locks[3] = {&dead->ctrl, &left->ctrl, &parent->ctrl};
     uint64_t seen[3]  = {versions[0], left_version, versions[1]};
-    int locked = 0;
-    while (locked < 3 && vl_upgrade(locks[locked], seen[locked])) locked++;
-    if (locked < 3) {
-        for (int i = 0; i < locked; i++) vl_abort(locks[i], seen[i]);
-        vl_wait(locks[locked]);
-        return -1;
-    }
+    if (!lock_nodes(locks, seen, 3)) return -1;
     SP_ASSERT(left->next == dead && sp_key_eq(left->hi, dead->lo) && dead->num == 1);
     SP_ASSERT(sp_key_eq(node_ikeys(parent)[pos], dead->lo) && node_kids(parent)[pos].kid == dead);
 
@@ -66,7 +58,7 @@ static int leaf_unlink(sp_t *t, node_t **path, uint64_t *versions, uint64_t *old
     hint_unlink_t ev = {.dead = dead, .left = left, .succ = dead->next, .dead_lo = dead->lo, .dead_hi = dead_hi};
     hint_on_unlink(&t->hint, &ev);
     __atomic_fetch_add(&t->unlinked, 1, __ATOMIC_RELAXED);
-    for (int i = 0; i < 3; i++) vl_unlock(locks[i]);
+    unlock_nodes(locks, 3);
     node_retire(dead);                      /* after the unlock: its version has moved on before it can be reused */
     return 1;
 }
@@ -141,6 +133,6 @@ int sp_del_u64(sp_t *t, uint64_t key) { return sp_del_key(t, sp_key_from_u64(key
 
 int sp_del(sp_t *t, const void *key, size_t len, uint64_t *old)
 {
-    if (len < 1 || len > SP_KEY_MAX_LEN || !sp_key_ptr_ok(key) || (!t->kf && len != 8)) return -1;
+    if (!key_arg_ok(t, key, len)) return -1;
     return sp_del_key(t, sp_key_from_bytes(key, len), old);
 }

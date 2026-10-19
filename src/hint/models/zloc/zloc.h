@@ -62,11 +62,13 @@
  *   internal.h  what the files below share
  *   tab.c       freeing, retiring and sizing the hierarchy
  *   seg.h       a segment: a bucket's directory compared by key bytes, its landing
- *   seg.c       segments built from a bucket's fit, the landing, and the changes events make to them
+ *   seg.c       segments built from a bucket's fit, and the landing through one
+ *   seg_edit.c  the changes events make to a segment: a slot inserted, slots redirected
  *   events.c    on_split / on_unlink / on_shift: under the tree's locks, a bounded rewrite of leaf-pair entries
  *               and segment slots
  *   feedback.c  repair, deepen and refit from bad landings, sampling, and the duty of sampled operations
  *   fit.c       the fit relay: a table fitted to the leaves of a range (the whole tree, or one bucket)
+ *   lens.c      the lens of a whole-tree fit, and keys made back from projections
  *   build.c     tables built from a list of fences, a bucket at a time (the fit relay's last phase)
  *   copy.c      the copy relay: a top table with more buckets when keys arrive above it
  */

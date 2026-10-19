@@ -56,6 +56,28 @@ typedef struct zloc_seg {
     uint8_t  *arena;
 } zloc_seg_t;
 
+/* the route key of bottom slot `slot` (its bytes are written before the slot is: acquire) */
+static inline sp_key_t zloc_seg_key(const zloc_seg_t *seg, uint32_t slot)
+{
+    uint32_t off = SP_RD_ACQ(seg->key_off[slot]);
+    return sp_key_from_bytes(seg->arena + off, SP_RD(seg->key_len[slot]));
+}
+
+/* the route key of entry e of level k: that of its first bottom slot, e << 4k */
+static inline sp_key_t zloc_seg_entry_key(const zloc_seg_t *seg, unsigned k, uint64_t e)
+{
+    return zloc_seg_key(seg, (uint32_t)(e << (4 * k)));
+}
+_Static_assert(ZLOC_SEG_F == 16, "zloc_seg_entry_key: entry e of level k is bottom slot e << 4k");
+
+/* entries in use in node `node` of level k: a bottom node's count; above, the nodes below it (at most ZLOC_SEG_F) */
+static inline uint32_t zloc_seg_used(const zloc_seg_t *seg, unsigned k, uint64_t node)
+{
+    if (!k) return SP_RD(seg->count[node]);
+    uint32_t below = seg->nodes[k - 1] - (uint32_t)node * ZLOC_SEG_F;
+    return below < ZLOC_SEG_F ? below : ZLOC_SEG_F;
+}
+
 /* the leaf for key (any node is a valid start, NULL: none), reading the segment only */
 node_t *zloc_seg_land(const zloc_seg_t *seg, sp_key_t key);
 
