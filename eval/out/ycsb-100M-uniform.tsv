@@ -1,0 +1,11 @@
+# YCSB 100M keys (workloads100m), keys --ycsb LOAD RUN_C --ycsb-a RUN_A --q 32000000; xbench without --ycsb, --threads 8,16, two rounds, 2026-10-19.
+# get1_uni / get8 / get16: 32M reads drawn uniformly from the loaded keys; get1_zipf: YCSB's run_c reads (scrambled zipfian); A: YCSB's run_a.
+round	index	keys	load	get1_uni	get1_zipf	get8	get16	A1	A8	A16	MB
+1	art	100000000	4.36	3.370	5.928	24.99	43.09	4.933	37.30	53.27	2544
+1	fb	100000000	2.55	2.534	4.311	18.95	29.34	3.653	27.79	41.38	3025
+1	hot	100000000	1.90	4.472	6.278	29.02	34.98	4.849	34.42	48.20	2585
+1	zloc+key	100000000	3.13	5.207	7.643	35.48	47.12	6.510	45.78	69.14	3197
+2	art	100000000	4.37	3.379	5.861	25.53	40.80	4.961	37.07	58.69	2544
+2	fb	100000000	2.57	2.605	4.401	19.19	29.54	3.685	28.63	43.09	3025
+2	hot	100000000	1.91	4.542	6.227	27.33	34.20	4.631	34.33	46.95	2602
+2	zloc+key	100000000	3.05	4.819	7.186	32.53	45.92	6.264	44.71	65.36	3197
