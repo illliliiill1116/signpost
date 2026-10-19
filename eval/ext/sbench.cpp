@@ -2,7 +2,7 @@
  * sbench.cpp -- signpost against external indexes on byte-string keys (eval/ext, make bench-str).
  *
  *   sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16] [--trace] [--lat]
- *          [--retire]
+ *          [--retire] [--load-threads T]
  *
  * The keys are generated here, from a fixed seed, so every index (one process each) sees the same keys in
  * the same order and the same operations. The generators are dataset-neutral shapes, nothing tuned to an
@@ -33,6 +33,9 @@
  * --lat: also times every operation of the load and of the first C run (one thread) with the TSC (as
  * eval/bench.c --lat) and prints, to stderr, p50 / p99 / p99.9 / p99.99 in ns and the slowest in us: a
  * model's work in one go (a rebuild) shows in the slowest operation of the load, where the tree grows.
+ *
+ * --load-threads T: the load on T threads, each inserting one contiguous slice of the (random) load order
+ * into the one index, so that inserts contend as they would under concurrent writers (default 1).
  */
 #include <algorithm>
 #include <chrono>
@@ -355,6 +358,7 @@ int main(int argc, char **argv)
     size_t N = 10000000;
     std::vector<int> ts = {8, 16};
     bool lat = false;
+    int load_threads = 1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--index") && i + 1 < argc) name = argv[++i];
         else if (!strcmp(argv[i], "--dist") && i + 1 < argc) dist = argv[++i];
@@ -363,6 +367,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--n") && i + 1 < argc) N = strtoull(argv[++i], nullptr, 10);
         else if (!strcmp(argv[i], "--trace")) trace = true;
         else if (!strcmp(argv[i], "--lat")) lat = true;
+        else if (!strcmp(argv[i], "--load-threads") && i + 1 < argc) load_threads = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--retire")) {
 #ifdef XB_SIGNPOST
             retire = true;
@@ -371,7 +376,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) {
             ts.clear();
             for (char *p = argv[++i]; *p; ) { ts.push_back((int)strtol(p, &p, 10)); if (*p == ',') p++; }
-        } else { fprintf(stderr, "usage: sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16] [--retire]\n"); return 2; }
+        } else { fprintf(stderr, "usage: sbench --index NAME (--dist rand|prefix|mixed --len L | --file PATH) [--n N] [--threads 8,16] [--retire] [--load-threads T]\n"); return 2; }
     }
 
     pool_t P = finish_keys(file.empty() ? make_keys(dist, L, N) : file_keys(file, N), N);
@@ -396,6 +401,14 @@ int main(int argc, char **argv)
     double t0 = now();
     uint64_t c0 = __rdtsc();
     if (lat) for (size_t i = 0; i < nl; i++) { uint64_t a = __rdtsc(); ix->put(P.at(i), i); hl->add(__rdtsc() - a); }
+    else if (load_threads > 1) {
+        std::vector<std::thread> th;
+        for (int t = 0; t < load_threads; t++)
+            th.emplace_back([&, t] {
+                for (size_t i = nl * t / load_threads, e = nl * (t + 1) / load_threads; i < e; i++) ix->put(P.at(i), i);
+            });
+        for (auto &x : th) x.join();
+    }
     else     for (size_t i = 0; i < nl; i++) ix->put(P.at(i), i);
     double loadm = (double)nl / (now() - t0) / 1e6;
     double tick_ns = (now() - t0) * 1e9 / (double)(__rdtsc() - c0);
