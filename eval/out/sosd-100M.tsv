@@ -14,3 +14,12 @@ osm	zloc	100000000	2.65	5.990	54.43	5.859	54.38	2.587	21.66	3695
 # zloc+key after node_leaf_wants_heads (new heads when 1 in 8 neighbouring heads tie), same keys, 2026-10-18:
 books	zloc+key(ties)	100000000	2.61	5.981	51.91	5.378	46.22	2.788	23.12	3193
 osm	zloc+key(ties)	100000000	2.41	5.182	44.98	4.740	45.91	2.601	22.18	3215
+# segment entries (73c936d) against before them (93dd5e7), same keys, two interleaved runs each, 2026-10-19:
+books	zloc+key(pre-seg)	100000000	2.80	6.587	64.92	6.013	61.65	3.119	29.67	3195
+books	zloc+key(seg)	100000000	2.80	6.204	63.49	5.690	62.08	3.055	30.04	3195
+books	zloc+key(pre-seg)	100000000	2.77	6.059	49.44	5.668	59.27	3.104	29.67	3195
+books	zloc+key(seg)	100000000	2.78	6.521	66.32	5.986	61.92	3.130	29.97	3195
+osm	zloc+key(pre-seg)	100000000	2.60	5.793	59.77	5.206	55.35	2.708	26.55	3215
+osm	zloc+key(seg)	100000000	2.50	5.560	57.81	5.115	53.05	2.638	27.05	3215
+osm	zloc+key(pre-seg)	100000000	2.56	5.647	61.36	5.165	52.05	2.696	25.63	3215
+osm	zloc+key(seg)	100000000	2.54	5.711	61.18	5.184	53.44	2.695	24.70	3215
