@@ -63,8 +63,8 @@ test: $(TBIN)
 	@for t in $(TBIN); do echo "== $$t"; $$t || exit 1; done
 
 # ---- linearizability (test/linearizability/README.md) ----
-# history_recorder runs concurrent gets, puts and deletes and writes them down; the Go checker (Porcupine)
-# decides whether each key's history is linearizable. Each run is "mode:recording threads:watched keys":
+# history_recorder runs concurrent gets, puts, deletes and scans and writes them down; the Go checker
+# (Porcupine) decides whether each key's history is linearizable (a scan as what it saw of each key). Each run is "mode:recording threads:watched keys":
 # many keys with a few writers each, and a few keys that every thread fights over; every run once per
 # seed, each on a new tree. A history that passes is deleted (they are 50-100 MB); one that fails is kept
 # in LINEARIZABILITY_DIR, with HTML timelines of the failing keys under failures/. MODE picks the build

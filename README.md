@@ -44,7 +44,7 @@ candidate may be a node on any level, not only a leaf: the landing walks right a
     make test            # build and run every test in MODE (release|debug|asan|tsan)
     make quick           # the everyday check: debug + tsan, default features (zloc hint) and every other hint model
     make matrix          # every mode x every feature set; slow, run before a release
-    make linearizability # concurrent get/put/delete histories checked with Porcupine (test/linearizability/README.md; needs Go)
+    make linearizability # concurrent get/put/delete/scan histories checked with Porcupine (test/linearizability/README.md; needs Go)
     make eval            # how good is each hint model? see eval/README.md (about 10 s per model)
     make eval-check      # fail if the model under development regressed against eval/baseline/
     make bench-perf      # real throughput and hardware counters per hint model (eval/README.md)

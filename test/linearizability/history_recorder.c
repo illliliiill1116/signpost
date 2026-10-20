@@ -1,12 +1,12 @@
 /*
- * history_recorder.c -- runs concurrent get / put / delete against one tree and writes down every operation
- * on a set of watched keys: who called it, what it asked, what it got back, and when it was called and
- * when it returned. The checker in checker/ (Porcupine) then decides whether some order of those
- * operations, each taking effect at one moment between its call and its return, explains every result:
- * whether the tree is linearizable. README.md has the whole picture.
+ * history_recorder.c -- runs concurrent get / put / delete / scan against one tree and writes down every
+ * operation on a set of watched keys: who called it, what it asked, what it got back, and when it was
+ * called and when it returned. The checker in checker/ (Porcupine) then decides whether some order of
+ * those operations, each taking effect at one moment between its call and its return, explains every
+ * result: whether the tree is linearizable. README.md has the whole picture.
  *
  *   watched keys   a few hundred keys (--watched-keys), spread over the key space; --threads threads run
- *                  random gets, puts and deletes on them, and only these operations are recorded
+ *                  random gets, puts, deletes and scans on them, and only these operations are recorded
  *   background     every region of the key space is filled with keys first, so the tree has thousands of
  *                  leaves and zloc builds its tables; --churn-threads threads then insert and delete whole
  *                  windows of them, many right around the watched keys, so the leaves under the recorded
@@ -19,20 +19,31 @@
  * operations per state it has seen, which costs about n * n / 8 bytes for n operations on one key. A
  * thread moves to the next round's keys on its own, after its share of operations.
  *
+ * A scan is not linearizable as a whole (include/signpost.h), but what it promises comes apart into one
+ * observation per key, each at its own moment during the call. A watched key it returned, with value v,
+ * says v was that key's value at some moment: the scan's interval as a get that found v. A watched key of
+ * the thread's current round inside the range the scan covered that it did not return says the key was
+ * absent at some moment (else it was present for the whole call and had to be returned): a get that found
+ * nothing. Both go into that key's history, so the checker finds one order that explains them together
+ * with every get, put and delete. The order of the returned keys is checked here.
+ *
  * Every put of a watched key writes a value no other put writes, so a value read back names the put it
- * came from. In --mode string the value is a record holding its key (key_of); the record of a watched key
- * is never freed while the tree is alive: sp_retire's free function overwrites its key bytes instead, so a
- * value read back stays unique, and a tree that still reads a retired record sees a wrong key and gives a
+ * came from. In --mode string the value is a record holding its key (key_of), and a watched key's value is
+ * its record's address with the low bit set (key_of clears it), so a scan's values tell watched records
+ * from background ones without reading either. A watched record is never freed while the tree is alive:
+ * sp_retire's free function overwrites its key bytes instead, so a value read back stays unique, its
+ * header stays readable, and a tree that still read a retired record would see a wrong key and give a
  * wrong answer the checker can catch. Background records are freed for real (asan / tsan builds see them).
  *
- * At the end the main thread reads every watched key of every round once more (recorded as one more client) and runs
- * sp_check on the tree.
+ * At the end the main thread reads every watched key of every round once more (recorded as one more client)
+ * and runs sp_check on the tree.
  *
  * Output, one operation per line (tab separated), after a header line starting with '#':
  *     client  operation  key  input  result  output  call  return
- * operation is get, put or delete; key is the key's bytes in hex; input is put's value (else 0); result is
- * 1 found / inserted / removed, 0 not found / updated / not present; output is get's value, the value a put
- * replaced or a delete removed (else 0); call and return are CLOCK_MONOTONIC nanoseconds.
+ * operation is get, put, delete or scan (one line per key a scan observed); key is the key's bytes in hex;
+ * input is put's value or the scan's number within its client (else 0); result is 1 found / inserted /
+ * removed, 0 not found / updated / not present; output is the value found, the value a put replaced or a
+ * delete removed (else 0); call and return are CLOCK_MONOTONIC nanoseconds.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,9 +57,11 @@
 #define SPACING      64            /* background key j of a region sits at offset j * SPACING ... */
 #define ROUNDS       (SPACING - 1) /* ... and round r's watched keys at offset j * SPACING + 1 + r, between two of them */
 #define WINDOW       96            /* background keys a churn thread inserts or deletes in one go */
+#define SCAN_MAX     400           /* the most values one scan asks for (more than sp_scan_u64's batch of 256) */
+#define NOT_WATCHED  UINT32_MAX
 
-enum { OP_GET, OP_PUT, OP_DELETE };
-static const char *const op_names[] = {"get", "put", "delete"};
+enum { OP_GET, OP_PUT, OP_DELETE, OP_SCAN };
+static const char *const op_names[] = {"get", "put", "delete", "scan"};
 
 typedef struct {
     int64_t  call, ret;
@@ -57,6 +70,12 @@ typedef struct {
     uint8_t  op, result;
 } history_entry_t;
 
+/* one client's operations, in the order it made them */
+typedef struct {
+    history_entry_t *entries;
+    size_t           count, capacity;
+} history_t;
+
 typedef struct {
     uint8_t len;
     uint8_t bytes[63];
@@ -64,24 +83,26 @@ typedef struct {
 
 /* a record of a tree with key_of (--mode string) */
 typedef struct {
+    uint32_t watched;              /* the watched key's index (retired by poisoning, freed at the end), or NOT_WATCHED */
     uint16_t len;
-    uint8_t  watched;              /* 1: retired by poisoning, freed at the end; 0: retired by free() */
     uint8_t  key[];
 } record_t;
 
 typedef struct {
-    sp_t            *tree;
-    int              string_mode;
-    unsigned         threads, churn_threads, watched_count;   /* watched keys per round */
-    size_t           ops_per_thread;
-    uint64_t         seed;
-    key_bytes_t     *watched_keys; /* ROUNDS * watched_count */
-    history_entry_t *history;      /* threads * ops_per_thread, then ROUNDS * watched_count final reads */
-    record_t       **watched_records[64];   /* per recording thread: every watched record it made */
-    size_t           watched_record_count[64];
-    unsigned         warm_up_ms;
-    int              start, record, stop;   /* churn starts, recording starts, churn stops */
-    unsigned         churn_rounds;
+    sp_t        *tree;
+    int          string_mode;
+    unsigned     threads, churn_threads, watched_count;   /* watched keys per round */
+    size_t       ops_per_thread;
+    unsigned     warm_up_ms;
+    uint64_t     seed;
+    key_bytes_t *watched_keys;     /* ROUNDS * watched_count */
+    uint32_t    *sorted;           /* the watched keys' indices, round by round, each round's in key order */
+    history_t    histories[65];    /* one per recording thread, then the main thread's final reads */
+    record_t   **watched_records[64];   /* per recording thread: every watched record it made */
+    size_t       watched_record_count[64];
+    int          start, record, stop;   /* churn starts, recording starts, churn stops */
+    unsigned     churn_rounds;
+    size_t       scans, scan_values;
 } run_t;
 
 static int64_t now_ns(void)
@@ -97,6 +118,18 @@ static uint64_t next_random(uint64_t *state)
     return *state;
 }
 
+static history_entry_t *history_add(history_t *history)
+{
+    if (history->count == history->capacity) {
+        history->capacity = history->capacity ? 2 * history->capacity : 4096;
+        history->entries  = realloc(history->entries, history->capacity * sizeof *history->entries);
+        if (!history->entries) abort();
+    }
+    return &history->entries[history->count++];
+}
+
+/* ---- keys ---- */
+
 /* the key at `offset` in `region`: 8 bytes big-endian (u64), or a URL-like string with a long shared prefix */
 static void make_key(const run_t *run, unsigned region, unsigned offset, key_bytes_t *key)
 {
@@ -109,34 +142,18 @@ static void make_key(const run_t *run, unsigned region, unsigned offset, key_byt
     key->len = 8;
 }
 
-static sp_key_ref record_key(uint64_t value, void *context)
+static uint64_t key_u64(const key_bytes_t *key)
 {
-    (void)context;
-    const record_t *record = (const record_t *)(uintptr_t)value;
-    return (sp_key_ref){record->key, record->len};
+    uint64_t value = 0;
+    for (int i = 0; i < 8; i++) value = value << 8 | key->bytes[i];
+    return value;
 }
 
-static uint64_t make_record(const key_bytes_t *key, int watched)
+/* the tree's order: bytes, then length (a prefix first) */
+static int key_compare(const key_bytes_t *a, const key_bytes_t *b)
 {
-    record_t *record = malloc(sizeof *record + key->len);
-    record->len = key->len;
-    record->watched = (uint8_t)watched;
-    memcpy(record->key, key->bytes, key->len);
-    return (uint64_t)(uintptr_t)record;
-}
-
-static void free_record(uint64_t value) { free((void *)(uintptr_t)value); }
-
-/* a watched record no operation can read any more: its key is overwritten, its memory kept until the end */
-static void poison_record(uint64_t value)
-{
-    record_t *record = (record_t *)(uintptr_t)value;
-    memset(record->key, 0xEE, record->len);
-}
-
-static void retire(run_t *run, uint64_t value, int watched)
-{
-    if (run->string_mode) sp_retire(run->tree, value, watched ? poison_record : free_record);
+    int c = memcmp(a->bytes, b->bytes, a->len < b->len ? a->len : b->len);
+    return c ? c : (a->len > b->len) - (a->len < b->len);
 }
 
 /* the background slot j a watched key sits right after, in region w % REGIONS: the watched keys of a region evenly spaced */
@@ -146,6 +163,91 @@ static unsigned watched_slot(const run_t *run, uint32_t w)
     return (unsigned)((w / REGIONS + 0.5) * GRID / per_region);
 }
 
+static const run_t *sorting_run;
+static int watched_compare(const void *a, const void *b)
+{
+    return key_compare(&sorting_run->watched_keys[*(const uint32_t *)a], &sorting_run->watched_keys[*(const uint32_t *)b]);
+}
+
+static void choose_watched_keys(run_t *run)
+{
+    size_t total = (size_t)ROUNDS * run->watched_count;
+    run->watched_keys = calloc(total, sizeof *run->watched_keys);
+    run->sorted       = malloc(total * sizeof *run->sorted);
+    for (unsigned r = 0; r < ROUNDS; r++)
+        for (unsigned w = 0; w < run->watched_count; w++) {
+            uint32_t index = r * run->watched_count + w;
+            make_key(run, w % REGIONS, watched_slot(run, w) * SPACING + 1 + r, &run->watched_keys[index]);
+            run->sorted[index] = index;
+        }
+    sorting_run = run;
+    for (unsigned r = 0; r < ROUNDS; r++)
+        qsort(run->sorted + (size_t)r * run->watched_count, run->watched_count, sizeof *run->sorted, watched_compare);
+}
+
+/* the first of round r's watched keys (as positions in run->sorted) that is >= key */
+static size_t round_lower_bound(const run_t *run, unsigned r, const key_bytes_t *key)
+{
+    size_t lo = (size_t)r * run->watched_count, hi = lo + run->watched_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (key_compare(&run->watched_keys[run->sorted[mid]], key) < 0) lo = mid + 1;
+        else                                                            hi = mid;
+    }
+    return lo;
+}
+
+/* the watched key's index, or NOT_WATCHED (u64 mode: watched keys sit off the background's grid) */
+static uint32_t watched_index_of_key(const run_t *run, uint64_t value)
+{
+    unsigned offset = (unsigned)value % SPACING;
+    if (!offset) return NOT_WATCHED;
+    key_bytes_t key;
+    make_key(run, (unsigned)(value >> 32), (unsigned)value, &key);
+    size_t position = round_lower_bound(run, offset - 1, &key);
+    if (position == (size_t)offset * run->watched_count) return NOT_WATCHED;
+    uint32_t index = run->sorted[position];
+    return key_compare(&run->watched_keys[index], &key) ? NOT_WATCHED : index;
+}
+
+/* ---- records (--mode string) ---- */
+
+static record_t *record_of(uint64_t value) { return (record_t *)(uintptr_t)(value & ~(uint64_t)1); }
+
+static sp_key_ref record_key(uint64_t value, void *context)
+{
+    (void)context;
+    const record_t *record = record_of(value);
+    return (sp_key_ref){record->key, record->len};
+}
+
+/* a new record; a watched one's value has the low bit set */
+static uint64_t make_record(const key_bytes_t *key, uint32_t watched)
+{
+    record_t *record = malloc(sizeof *record + key->len);
+    record->watched = watched;
+    record->len     = key->len;
+    memcpy(record->key, key->bytes, key->len);
+    return (uint64_t)(uintptr_t)record | (watched != NOT_WATCHED);
+}
+
+/* the watched key of a scan's value, without reading a background record (it may be freed by now) */
+static uint32_t watched_index_of_value(uint64_t value) { return value & 1 ? record_of(value)->watched : NOT_WATCHED; }
+
+static void free_record(uint64_t value) { free(record_of(value)); }
+
+/* a watched record no operation can read any more: its key is overwritten, its memory kept until the end */
+static void poison_record(uint64_t value)
+{
+    record_t *record = record_of(value);
+    memset(record->key, 0xEE, record->len);
+}
+
+static void retire(run_t *run, uint64_t value, int watched)
+{
+    if (run->string_mode) sp_retire(run->tree, value, watched ? poison_record : free_record);
+}
+
 static void wait_for(int *flag)
 {
     while (!__atomic_load_n(flag, __ATOMIC_ACQUIRE)) SP_CPU_RELAX();
@@ -153,14 +255,14 @@ static void wait_for(int *flag)
 
 /* ---- the recorded operations ---- */
 
-static void run_operation(run_t *run, unsigned client, uint64_t serial, uint32_t watched, int op, history_entry_t *entry)
+static void run_operation(run_t *run, unsigned client, uint64_t serial, uint32_t watched, int op)
 {
     const key_bytes_t *key   = &run->watched_keys[watched];
     uint64_t           value = 0, output = 0;
     if (op == OP_PUT) {
         if (run->string_mode) {
-            value = make_record(key, 1);
-            run->watched_records[client][run->watched_record_count[client]++] = (record_t *)(uintptr_t)value;
+            value = make_record(key, watched);
+            run->watched_records[client][run->watched_record_count[client]++] = record_of(value);
         } else {
             value = (uint64_t)(client + 1) << 40 | serial;   /* no other put writes this value */
         }
@@ -178,21 +280,110 @@ static void run_operation(run_t *run, unsigned client, uint64_t serial, uint32_t
     if (op == OP_DELETE && result == 0) output = 0;
     if (op == OP_GET && result == 0) output = 0;
     if ((op == OP_PUT && result == 0) || (op == OP_DELETE && result == 1)) retire(run, output, 1);
-    *entry = (history_entry_t){.call = call, .ret = ret, .input = value, .output = output,
-                               .watched = watched, .op = (uint8_t)op, .result = (uint8_t)result};
+    *history_add(&run->histories[client]) = (history_entry_t){.call = call, .ret = ret, .input = value, .output = output,
+                                                              .watched = watched, .op = (uint8_t)op, .result = (uint8_t)result};
+}
+
+/* where a scan starts: half the time a little before one of this round's watched keys, else anywhere */
+static void choose_scan_start(const run_t *run, unsigned round, uint64_t *random_state, key_bytes_t *from)
+{
+    if (next_random(random_state) & 1) {
+        uint32_t w    = (uint32_t)(next_random(random_state) % run->watched_count);
+        unsigned back = (unsigned)(next_random(random_state) % (8 * SPACING));
+        unsigned at   = watched_slot(run, w) * SPACING + 1 + round;
+        make_key(run, w % REGIONS, at > back ? at - back : 0, from);
+    } else {
+        make_key(run, (unsigned)(next_random(random_state) % REGIONS), (unsigned)(next_random(random_state) % (GRID * SPACING)), from);
+    }
+}
+
+static void add_scan_observation(run_t *run, unsigned client, uint64_t serial, uint32_t watched, uint64_t value,
+                                 int found, int64_t call, int64_t ret)
+{
+    *history_add(&run->histories[client]) = (history_entry_t){.call = call, .ret = ret, .input = serial, .output = value,
+                                                              .watched = watched, .op = OP_SCAN, .result = (uint8_t)found};
+}
+
+/*
+ * A scan from a random start, for up to SCAN_MAX values. Recorded: the watched keys it returned (found,
+ * with their values), and this round's watched keys inside the range it covered that it did not return
+ * (absent at some moment). The range covered is [from, the last key returned], or [from, the end] when
+ * it returned fewer than it asked for; in string mode a background record's key cannot be read, so the
+ * range ends at the last watched key returned (a smaller range: fewer observations, none of them wrong).
+ */
+static void run_scan(run_t *run, unsigned client, uint64_t serial, unsigned round, uint64_t *random_state)
+{
+    static __thread sp_kv_t  pairs[SCAN_MAX];
+    static __thread uint64_t values[SCAN_MAX];
+    uint32_t                 returned[SCAN_MAX];
+    uint64_t                 returned_values[SCAN_MAX];
+    size_t                   returned_count = 0;
+    key_bytes_t              from;
+    choose_scan_start(run, round, random_state, &from);
+    size_t max = next_random(random_state) % 8 ? 1 + next_random(random_state) % 40 : 1 + next_random(random_state) % SCAN_MAX;
+
+    int64_t call  = now_ns();
+    size_t  count = run->string_mode ? sp_scan(run->tree, from.bytes, from.len, values, max)
+                                     : sp_scan_u64(run->tree, key_u64(&from), pairs, max);
+    int64_t ret   = now_ns();
+    CHECK(count <= max, "scan returned %zu values, asked for %zu", count, max);
+    __atomic_fetch_add(&run->scans, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&run->scan_values, count, __ATOMIC_RELAXED);
+
+    for (size_t i = 0; i < count; i++) {
+        uint64_t value   = run->string_mode ? values[i] : pairs[i].val;
+        uint32_t watched = run->string_mode ? watched_index_of_value(value) : watched_index_of_key(run, pairs[i].key);
+        if (!run->string_mode) {                            /* every key is known: all of them in order */
+            CHECK(i ? pairs[i].key > pairs[i - 1].key : pairs[i].key >= key_u64(&from), "scan from %llx: key %zu (%llx) out of order",
+                  (unsigned long long)key_u64(&from), i, (unsigned long long)pairs[i].key);
+        }
+        if (watched == NOT_WATCHED) continue;
+        if (run->string_mode) {                             /* only the watched keys are known: those in order */
+            const key_bytes_t *key = &run->watched_keys[watched];
+            if (returned_count) CHECK(key_compare(key, &run->watched_keys[returned[returned_count - 1]]) > 0, "scan: watched key %u out of order", watched);
+            else                CHECK(key_compare(key, &from) >= 0, "scan: watched key %u before the start", watched);
+        }
+        returned[returned_count]          = watched;
+        returned_values[returned_count++] = value;
+    }
+    for (size_t i = 0; i < returned_count; i++)
+        add_scan_observation(run, client, serial, returned[i], returned_values[i], 1, call, ret);
+
+    /* this round's watched keys in [from, end] that were not returned */
+    key_bytes_t end;
+    int         to_the_end = count < max;
+    if (!to_the_end) {
+        if (!run->string_mode) {
+            make_key(run, (unsigned)(pairs[count - 1].key >> 32), (unsigned)pairs[count - 1].key, &end);
+        } else if (returned_count) {
+            end = run->watched_keys[returned[returned_count - 1]];
+        } else {
+            return;                                         /* no key of the range is known: nothing more to say */
+        }
+    }
+    size_t last = (size_t)(round + 1) * run->watched_count;
+    for (size_t p = round_lower_bound(run, round, &from); p < last; p++) {
+        uint32_t watched = run->sorted[p];
+        if (!to_the_end && key_compare(&run->watched_keys[watched], &end) > 0) break;
+        int seen = 0;
+        for (size_t i = 0; i < returned_count && !seen; i++) seen = returned[i] == watched;
+        if (!seen) add_scan_observation(run, client, serial, watched, 0, 0, call, ret);
+    }
 }
 
 static void recording_thread(run_t *run, unsigned client)
 {
-    uint64_t         random_state = run->seed * 0x9E3779B97F4A7C15ull + client + 1;
-    history_entry_t *history      = run->history + (size_t)client * run->ops_per_thread;
+    uint64_t random_state = run->seed * 0x9E3779B97F4A7C15ull + client + 1;
     wait_for(&run->record);
     for (size_t i = 0; i < run->ops_per_thread; i++) {
-        uint32_t round   = (uint32_t)(i * ROUNDS / run->ops_per_thread);
+        unsigned round = (unsigned)(i * ROUNDS / run->ops_per_thread);
+        unsigned roll  = (unsigned)(next_random(&random_state) % 100);
+        if (roll < 5) {
+            run_scan(run, client, i, round, &random_state);
+            continue;
+        }
         uint32_t watched = round * run->watched_count + (uint32_t)(next_random(&random_state) % run->watched_count);
-        unsigned roll    = (unsigned)(next_random(&random_state) % 100);
-        int      op      = roll < 40 ? OP_GET : roll < 75 ? OP_PUT : OP_DELETE;
-        run_operation(run, client, i, watched, op, &history[i]);
+        run_operation(run, client, i, watched, roll < 40 ? OP_GET : roll < 75 ? OP_PUT : OP_DELETE);
     }
 }
 
@@ -202,7 +393,7 @@ static void put_background(run_t *run, unsigned region, unsigned j)
 {
     key_bytes_t key;
     make_key(run, region, j * SPACING, &key);
-    uint64_t value = run->string_mode ? make_record(&key, 0) : (uint64_t)region << 32 | j;
+    uint64_t value = run->string_mode ? make_record(&key, NOT_WATCHED) : (uint64_t)region << 32 | j;
     uint64_t old;
     if (sp_put(run->tree, key.bytes, key.len, value, &old) == 0) retire(run, old, 0);
 }
@@ -251,29 +442,26 @@ static void thread_main(void *argument, int index)
 
 /* ---- the run ---- */
 
-static void choose_watched_keys(run_t *run)
+static size_t write_history(const run_t *run, FILE *out)
 {
-    run->watched_keys = calloc((size_t)ROUNDS * run->watched_count, sizeof *run->watched_keys);
-    for (unsigned r = 0; r < ROUNDS; r++)
-        for (unsigned w = 0; w < run->watched_count; w++)
-            make_key(run, w % REGIONS, watched_slot(run, w) * SPACING + 1 + r, &run->watched_keys[r * run->watched_count + w]);
-}
-
-static void write_history(const run_t *run, FILE *out, size_t entries)
-{
+    size_t written = 0;
     fprintf(out, "# signpost history mode=%s threads=%u churn_threads=%u watched_keys=%u rounds=%u ops_per_thread=%zu seed=%llu\n",
             run->string_mode ? "string" : "u64", run->threads, run->churn_threads, run->watched_count, ROUNDS,
             run->ops_per_thread, (unsigned long long)run->seed);
-    for (size_t i = 0; i < entries; i++) {
-        const history_entry_t *entry  = &run->history[i];
-        const key_bytes_t     *key    = &run->watched_keys[entry->watched];
-        unsigned               client = i < (size_t)run->threads * run->ops_per_thread ? (unsigned)(i / run->ops_per_thread) : run->threads;
-        char                   hex[2 * sizeof key->bytes + 1];
-        for (unsigned b = 0; b < key->len; b++) sprintf(hex + 2 * b, "%02x", key->bytes[b]);
-        fprintf(out, "%u\t%s\t%s\t%llu\t%u\t%llu\t%lld\t%lld\n", client, op_names[entry->op], hex,
-                (unsigned long long)entry->input, entry->result, (unsigned long long)entry->output,
-                (long long)entry->call, (long long)entry->ret);
+    for (unsigned client = 0; client <= run->threads; client++) {
+        const history_t *history = &run->histories[client];
+        for (size_t i = 0; i < history->count; i++) {
+            const history_entry_t *entry = &history->entries[i];
+            const key_bytes_t     *key   = &run->watched_keys[entry->watched];
+            char                   hex[2 * sizeof key->bytes + 1];
+            for (unsigned b = 0; b < key->len; b++) sprintf(hex + 2 * b, "%02x", key->bytes[b]);
+            fprintf(out, "%u\t%s\t%s\t%llu\t%u\t%llu\t%lld\t%lld\n", client, op_names[entry->op], hex,
+                    (unsigned long long)entry->input, entry->result, (unsigned long long)entry->output,
+                    (long long)entry->call, (long long)entry->ret);
+        }
+        written += history->count;
     }
+    return written;
 }
 
 /* the tree and every record (string mode): watched ones from their threads' lists, background ones still in the tree from a scan */
@@ -285,14 +473,15 @@ static void free_everything(run_t *run)
     sp_free(run->tree);
     ebr_quiesce();                                          /* retired records are freed (or poisoned) first */
     for (size_t i = 0; i < count; i++)
-        if (!((record_t *)(uintptr_t)values[i])->watched) free_record(values[i]);
+        if (!(values[i] & 1)) free_record(values[i]);
     for (unsigned c = 0; c < run->threads; c++) {
         for (size_t i = 0; i < run->watched_record_count[c]; i++) free(run->watched_records[c][i]);
         free(run->watched_records[c]);
     }
+    for (unsigned c = 0; c <= run->threads; c++) free(run->histories[c].entries);
     free(values);
-    free(run->history);
     free(run->watched_keys);
+    free(run->sorted);
 }
 
 static void usage(void)
@@ -325,8 +514,6 @@ int main(int argc, char **argv)
 
     run.tree = sp_new(run.string_mode ? record_key : NULL, NULL);
     choose_watched_keys(&run);
-    size_t final_reads = (size_t)ROUNDS * run.watched_count, entries = (size_t)run.threads * run.ops_per_thread + final_reads;
-    run.history    = malloc(entries * sizeof *run.history);
     for (unsigned c = 0; c < run.threads; c++)
         if (run.string_mode) run.watched_records[c] = malloc(run.ops_per_thread * sizeof(record_t *));
 
@@ -351,8 +538,8 @@ int main(int argc, char **argv)
     for (unsigned i = run.threads; i < total; i++) pthread_join(handles[i], NULL);
     double seconds = (double)(now_ns() - started) / 1e9;
 
-    history_entry_t *last = run.history + (size_t)run.threads * run.ops_per_thread;
-    for (uint32_t w = 0; w < final_reads; w++) run_operation(&run, run.threads, 0, w, OP_GET, &last[w]);
+    size_t final_reads = (size_t)ROUNDS * run.watched_count;
+    for (uint32_t w = 0; w < final_reads; w++) run_operation(&run, run.threads, 0, w, OP_GET);
 
     char       error[200];
     sp_stats_t stats;
@@ -360,11 +547,12 @@ int main(int argc, char **argv)
 
     FILE *out = fopen(output, "w");
     if (!out) { perror(output); return 2; }
-    write_history(&run, out, entries);
+    size_t entries = write_history(&run, out);
     fclose(out);
-    printf("%s: %zu recorded operations on %zu keys in %.2f s, %u churn windows (with the warm-up), %zu keys, height %u, %zu leaves unlinked\n",
-           run.string_mode ? "string" : "u64", entries, final_reads, seconds, run.churn_rounds, stats.keys,
-           stats.height, stats.unlinked);
+    printf("%s: %zu recorded operations on %zu keys in %.2f s (%zu scans, %.1f values each), %u churn windows (with the warm-up), "
+           "%zu keys, height %u, %zu leaves unlinked\n",
+           run.string_mode ? "string" : "u64", entries, final_reads, seconds, run.scans,
+           run.scans ? (double)run.scan_values / (double)run.scans : 0.0, run.churn_rounds, stats.keys, stats.height, stats.unlinked);
 
     free_everything(&run);
     return TEST_DONE();

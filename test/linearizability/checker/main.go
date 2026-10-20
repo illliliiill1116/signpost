@@ -6,6 +6,11 @@
 // (github.com/anishathalye/porcupine) searches for an order of each key's operations, every operation
 // taking effect at one moment between its call and its return, that explains every result.
 //
+// A scan is checked through what it saw of each key (the recorder writes one "scan" line per key): a key
+// it returned with value v was that key's value at some moment of the call, and a key in the range it
+// covered that it did not return was absent at some moment; both are exactly a get over the scan's
+// interval, and the model takes them as one.
+//
 // Usage: checker [-timeout 60s] [-max-operations-per-key 40000] [-visualize-dir DIR] HISTORY
 //
 // The search keeps the set of operations linearized so far for every state it reaches, about n * n / 8
@@ -34,7 +39,8 @@ import (
 	"github.com/anishathalye/porcupine"
 )
 
-// The operation as called: get, put (with the value it writes) or delete.
+// The operation as called: get, put (with the value it writes), delete, or what a scan saw of the key
+// (value: the scan's number within its client).
 type operationInput struct {
 	operation string
 	value     uint64
@@ -60,7 +66,7 @@ var keyModel = porcupine.Model{
 		input := inputValue.(operationInput)
 		output := outputValue.(operationOutput)
 		switch input.operation {
-		case "get":
+		case "get", "scan":
 			ok := output.result == state.present && (!state.present || output.value == state.value)
 			return ok, state
 		case "put":
@@ -87,6 +93,11 @@ var keyModel = porcupine.Model{
 				return "get -> absent"
 			}
 			return fmt.Sprintf("get -> %#x", output.value)
+		case "scan":
+			if !output.result {
+				return fmt.Sprintf("scan %d -> not returned", input.value)
+			}
+			return fmt.Sprintf("scan %d -> %#x", input.value, output.value)
 		case "put":
 			if output.result {
 				return fmt.Sprintf("put %#x -> inserted", input.value)
@@ -138,7 +149,7 @@ func readHistory(path string) (map[string][]porcupine.Operation, string, error) 
 			numbers = append(numbers, int64(number))
 		}
 		operation := fields[1]
-		if operation != "get" && operation != "put" && operation != "delete" {
+		if operation != "get" && operation != "put" && operation != "delete" && operation != "scan" {
 			return nil, "", fmt.Errorf("%s:%d: unknown operation %q", path, lineNumber, operation)
 		}
 		key := fields[2]

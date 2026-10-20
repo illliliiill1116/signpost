@@ -1,6 +1,6 @@
 # Linearizability
 
-`make linearizability` checks that concurrent `sp_get`, `sp_put` and `sp_del` are linearizable. In a linearizable index, every operation appears to take effect at one moment between its call and its return, so every result is one a single-threaded index could have given in some order of those moments. The other tests check invariants and values that only one thread writes. This one lets every thread read, overwrite and delete the same keys while leaves split, shift and are unlinked under them.
+`make linearizability` checks that concurrent `sp_get`, `sp_put` and `sp_del` are linearizable, and that concurrent `sp_scan` keeps its weaker contract. In a linearizable index, every operation appears to take effect at one moment between its call and its return, so every result is one a single-threaded index could have given in some order of those moments. The other tests check invariants and values that only one thread writes. This one lets every thread read, overwrite, delete and scan the same keys while leaves split, shift and are unlinked under them.
 
 It has two parts:
 
@@ -14,11 +14,34 @@ Porcupine is a linearizability checker made for this: given operations with call
 ## What a run does
 
 1. **Background.** Before any recorded operation, it fills 64 regions of 2048 keys each, so that the tree has thousands of leaves and zloc builds its tables. Churn threads (`--churn-threads`) then insert and delete whole windows of 96 of these keys. Half of the windows sit right around a watched key, so the leaves under the recorded operations keep splitting, shifting and being unlinked. The churn runs alone for a moment before recording starts, so that the recorded operations meet a tree that is already being reshaped. These operations are not recorded: keys are independent, so they cannot change whether a watched key's history is linearizable. They only make the tree move under it.
-2. **Recorded operations.** Recording threads (`--threads`) run random gets (40%), puts (35%) and deletes (25%) on the watched keys (`--watched-keys` per round), each between two `CLOCK_MONOTONIC` readings.
+2. **Recorded operations.** Recording threads (`--threads`) run random gets (35%), puts (35%), deletes (25%) and scans (5%) on the watched keys (`--watched-keys` per round), each between two `CLOCK_MONOTONIC` readings.
 3. **Rounds.** Each round uses new watched keys, in the same gaps between background keys and so in the same leaves, one offset further on. A thread moves to the next round on its own, after its share of operations. This keeps every key's history short; see Limits.
 4. **The end.** The main thread reads every watched key once more (recorded) and runs `sp_check`.
 
-Every put of a watched key writes a value no other put writes, so a value read back names its put. In `--mode string` the value is a record that holds its key (`key_of`). A watched key's record is never freed while the tree is alive: the free function given to `sp_retire` overwrites the record's key bytes instead. That keeps the values unique, and a tree that still read a retired record would compare against a wrong key and give a wrong answer, which the checker would see. Background records are freed for real, so `MODE=asan` and `MODE=tsan` builds see reads of freed records.
+Every put of a watched key writes a value no other put writes, so a value read back names its put. In `--mode string` the value is a record that holds its key (`key_of`). A watched key's value is its record's address with the low bit set (`key_of` clears it), so a scan's values tell watched records from background ones without reading either. A watched key's record is never freed while the tree is alive: the free function given to `sp_retire` overwrites the record's key bytes instead. That keeps the values unique, and a tree that still read a retired record would compare against a wrong key and give a wrong answer, which the checker would see. Background records are freed for real, so `MODE=asan` and `MODE=tsan` builds see reads of freed records.
+
+## Scans
+
+`sp_scan` is not linearizable as a whole. Its contract (`include/signpost.h`) promises three things:
+
+1. the keys come back strictly ascending;
+2. every returned value was in the index under its key at some moment during the call;
+3. a key present for the whole call and inside the range the scan covered is returned.
+
+The covered range is `[from, last key returned]`, or `[from, end]` when the scan returned fewer values than it asked for.
+
+The second and third promises come apart into one observation per key, each at its own moment:
+
+- **A watched key the scan returned with value v:** v was that key's value at some moment of the call. That is exactly a get that found v, over the scan's interval.
+- **A watched key of the current round inside the covered range that the scan did not return:** the key was not present for the whole call, so it was absent at some moment. That is a get that found nothing.
+
+The recorder writes both as `scan` lines in that key's history, and the model treats them as gets. The checker then has to find one order that explains them together with every get, put and delete on the key. This is sound because the real execution satisfies all of them at once. The first promise is checked in the recorder: on all keys in u64 mode, where `sp_scan_u64` returns them, and on the watched keys in string mode.
+
+In string mode a background record may already be freed when the scan returns, so its key cannot be read. The covered range then ends at the last watched key returned. That range is smaller, so there are fewer observations, but none of them is wrong.
+
+Not checked: that each leaf is read as one snapshot. The recorder does not know where the leaves end.
+
+## Runs
 
 `make linearizability` runs each configuration in `LINEARIZABILITY_RUNS` once per seed in `LINEARIZABILITY_SEEDS`, each on a new tree. The configurations are `mode:recording threads:watched keys per round`:
 
@@ -41,11 +64,10 @@ To run the two parts by hand:
     build/release/history_recorder --mode string --threads 16 --watched-keys 8 --out /tmp/history.tsv
     build/linearizability-checker -visualize-dir /tmp/failures /tmp/history.tsv
 
-`checker/main_test.go` (run by the build of the checker) feeds the model hand-written histories, three linearizable and four not, so that a pass means the checker can fail.
+`checker/main_test.go` (run by the build of the checker) feeds the model hand-written histories, five linearizable and six not, so that a pass means the checker can fail.
 
 ## Limits
 
-- **Scans are not checked.** `sp_scan` is not linearizable by its contract (`include/signpost.h`): each leaf is read as a snapshot, but the scan as a whole is not. Its weaker guarantees need a checker of their own.
 - **History length per key.** For every state it reaches, Porcupine's search keeps the set of operations it has already placed in order. That costs about n² / 8 bytes for n operations on one key, so 200,000 operations on one key need about 5 GB, and the checker runs one key per CPU at a time. The rounds keep each key at about 200 to 3,500 operations. The checker refuses a key with more than `-max-operations-per-key` (default 40,000) rather than run out of memory.
 - **Timestamps** are taken outside the call, so each recorded interval contains the real one, and the check stays sound. Wide intervals only make it more lenient.
 - **Coverage is random.** A pass means no violation in these interleavings, on this machine. More seeds, `MODE=tsan` (different timing) and other node sizes (`EXTRA=-DSP_NODE_SIZE=256`) widen it.
