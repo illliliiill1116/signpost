@@ -24,7 +24,6 @@ static inline __attribute__((always_inline)) node_t *step_down(node_t *n, uint64
     uint32_t pos = node_route_opt(n, v, key);
     if (pos == SP_RESTART) return NULL;
     slot_t *slot = &node_kids(n)[pos];
-    SP_TOUCH(slot, sizeof *slot);
     node_t *child = SP_RD(slot->kid);
     if (!child || !vl_valid(&n->ctrl, v)) return NULL;     /* the pointer was n's ... */
     *child_version = vl_load(&child->ctrl);

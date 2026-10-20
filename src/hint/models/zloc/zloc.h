@@ -127,7 +127,6 @@ static inline node_t *hint_zloc_land(hint_zloc_t *z, sp_key_t key)
     const zloc_tab_t *top = __atomic_load_n(&z->top, __ATOMIC_ACQUIRE);
     if (!top) return NULL;
     HINT_COUNT_LOAD();                                      /* table header and entry share cache lines */
-    HINT_TOUCH(top);
     if (__builtin_expect(top->lens_off != 0, 0)) return zloc_land_through_lens_(top, key);
     return zloc_land_at(top, sp_key_proj(key), key);
 }

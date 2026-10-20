@@ -146,7 +146,6 @@ static inline sp_key_t node_leaf_key(const sp_kfn_t *kf, uint64_t head, uint64_t
  */
 static inline void node_init(node_t *n, unsigned level, sp_key_t lo, sp_key_t hi)
 {
-    SP_TOUCH(n, sizeof *n);
     SP_WR(n->next, NULL);
     sp_key_wr(n->lo, lo);
     sp_key_wr(n->hi, hi);

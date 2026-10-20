@@ -8,7 +8,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "node/node.h"
-#include "base/touch.h"
 
 struct sp;
 
@@ -21,17 +20,6 @@ enum {
                            the leaf changed before it could be used */
     SP_OBS_FALLBACK,    /* more than SP_HINT_MAX_HOPS steps to the right: gave up */
 };
-
-/*
- * HINT_TOUCH(p) / HINT_TOUCH_PAR(p): the model's memory accesses, for the evaluation's cache model
- * (base/touch.h): one per table word a landing reads (header, entry, sub-table ...), and in the slow
- * paths for the entries it writes; HINT_TOUCH_RANGE for a whole new table. HINT_TOUCH is a dependent
- * access (its address came from the previous one), HINT_TOUCH_PAR one issued alongside the previous
- * access (two independent probes overlap their misses). Compile to nothing without SP_FEAT_METER.
- */
-#define HINT_TOUCH(p)             SP_TOUCH((p), sizeof *(p))
-#define HINT_TOUCH_PAR(p)         SP_TOUCH_PAR((p), sizeof *(p))
-#define HINT_TOUCH_RANGE(p, len)  SP_TOUCH((p), (len))
 
 /*
  * Dependent memory loads a model makes inside hint_land (table header, entry, sub-table ...), counted

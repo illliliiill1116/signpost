@@ -41,7 +41,6 @@ static int copy_dst(zloc_relay_t *relay)
     zloc_tab_t  *src  = relay->src;
     zloc_tab_t  *dst  = aligned_alloc(SP_CACHE_LINE, tab_bytes(copy->nbuckets, 0));
     if (!dst) return 0;
-    HINT_TOUCH_RANGE(dst, sizeof *dst);
     memcpy(dst, src, sizeof *dst);
     dst->base     = zloc_bucket_start(src, copy->skip);
     dst->nbuckets = copy->nbuckets;
@@ -108,7 +107,6 @@ void zloc_copy_step(hint_zloc_t *z, struct sp *t, long budget)
     zloc_tab_t *dst   = copy->dst;
     uint64_t    share = (uint64_t)(budget > 0 ? budget : 0);
     uint64_t    upto  = dst->nbuckets - copy->filled < share ? dst->nbuckets : copy->filled + share;
-    HINT_TOUCH_RANGE(&dst->entry[copy->filled], (upto - copy->filled) * sizeof(uint64_t));
     for (; copy->filled < upto; copy->filled++) {           /* the same bucket: entries, sub-tables and segments move as they are */
         uint64_t from = copy->skip + copy->filled;
         dst->entry[copy->filled] = from < src->nbuckets ? SP_RD_ACQ(src->entry[from]) : 0;

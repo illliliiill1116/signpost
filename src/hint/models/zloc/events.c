@@ -48,7 +48,7 @@ static void fill(zloc_tab_t *tab, uint32_t owner, uint64_t from, uint64_t to, ui
             if (start >= from && sub->base >= from) SP_WR(sub->below, hent_make(sub->base, sub->shift, owner, 0, 0));
             fill(sub, owner, from, to, succ, succ_lo, budget);
         } else if (start >= from) {                         /* the bucket that contains `from` but starts before it is fixed by the caller */
-            HINT_TOUCH(&tab->entry[bucket]);              /* a CAS: a deepen may have made it a sub-table meanwhile (that stays) */
+            /* a CAS: a deepen may have made it a sub-table meanwhile (that stays) */
             swap_entry(tab, bucket, entry, hent_make(start, tab->shift, owner, succ, succ_lo));
         }
     }
@@ -76,7 +76,6 @@ void hint_zloc_on_split(hint_zloc_t *z, const hint_split_t *ev)
         zloc_where_t at;
         if (locate(top, right_lo, &at) && at.start < right_lo) {
             zloc_tab_t *tab = at.tab;
-            HINT_TOUCH(&tab->entry[at.bucket]);
             uint64_t old     = SP_RD(tab->entry[at.bucket]), left_lo = zloc_start(top, ev->left_lo);
             uint32_t left    = node_number(ev->left);
             uint32_t holder  = left_lo <= at.start ? left : hent_leaf(old);    /* who holds the bucket's start */
@@ -118,7 +117,6 @@ static void give_left(zloc_tab_t *top, node_t *from, node_t *left, sp_key_t lo_k
     zloc_where_t at;
     if (locate(top, lo, &at) && at.start < lo) {
         zloc_tab_t *tab = at.tab;
-        HINT_TOUCH(&tab->entry[at.bucket]);
         uint64_t old = SP_RD(tab->entry[at.bucket]);
         if (hent_next(old) == node_number(from))
             swap_entry(tab, at.bucket, old, hent_make(at.start, tab->shift, hent_leaf(old), node_number(succ), succ_lo));

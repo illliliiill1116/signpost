@@ -18,8 +18,8 @@ Output lands in `eval/out/<model>.{tsv,txt}`. The models run side by side, about
 ## What is measured
 
 How the hint **landings** turned out, counted in node visits (below): that is what the standard judges.
-Next to it, for reference, what the whole operation cost in **cache misses** on a simulated machine (the
-section after). The final word on speed is real hardware (`make bench-perf`, the last section).
+The final word on speed is real hardware (`make bench-perf`, the last section). (A simulated cache used to
+sit next to it; it misjudged real hardware and was removed on 2026-10-20: git history.)
 
 Every `get`, `put` and `del` asks the hint model for a candidate leaf (`hint_land`) and the
 tree records how that **landing** turned out (`SP_FEAT_METER`, compiled in by `make eval`):
@@ -51,32 +51,6 @@ Columns (per scenario phase; `get` = reads, `wr` = `put`+`del`):
 - `visits` average node visits per operation (all types, including the charged model loads), `gain = H / visits`: **how many times fewer nodes the operation touches than with no hint**. `nop` is 1.000 by definition;
 - `B/leaf` bytes of model tables per leaf; `rb`, `rp` rebuilds and repairs during the phase; `mops` throughput (noisy, for sanity only).
 
-### Cache misses
-
-What a hint saves is cache misses, and what it costs is cache misses too: its own tables, and the room
-they take from the tree. The upper levels of the tree are small and usually cached, so a descent mostly
-misses on the lowest levels and in the leaf, which no hint avoids; a table that does not stay cached can
-easily cost more than it saves. Bytes per leaf do not say which: it depends on how big the cache is
-compared with the index. So the evaluation simulates the cache.
-
-- **The trace.** The tree reports every node header, every key a binary search probes, every slot it
-  reads and every range an insert, delete or split moves; the model reports every table word its landing
-  reads (`HINT_TOUCH`), the entries it rewrites, and a whole new table when it builds one
-  (`HINT_TOUCH_RANGE`). Maintenance runs inside operations, so a rebuild's walk over the leaf chain is
-  charged to the operation that did it. All of it is `src/base/touch.h`, compiled in only by `make eval`.
-- **The machine.** Fully associative LRU caches of 64-byte lines (`eval/cache.h`; one recency list serves
-  every size, by LRU's inclusion property). The sizes are **0.2%, 1% and 4% of the full index** of the
-  scenario (its key count in nodes `FILL` = 69% full, plus the levels above), fixed for the scenario and the
-  same for every model; model tables are not part of the estimate, so they compete for the cache like
-  everything else. A ratio, not a size, because that is what carries over between machines: a 96 MB L3 over a
-  20 GB index is 0.5%, a 32 MB one over 2 GB is 1.6%. The caches warm through every phase; only the operations
-  inside a measured phase are counted.
-- **Columns.** `miss_<size>` cache misses per operation; `step_<size>` dependent miss steps per operation:
-  a dependent access (`SP_TOUCH`, `HINT_TOUCH`) together with the accesses issued alongside it
-  (`SP_TOUCH_PAR`, `HINT_TOUCH_PAR`), counted when at least one of them missed, i.e. the misses the operation
-  waited for one after another. Two independent probes whose misses overlap are one step. The scorecard
-  divides `nop`'s misses by the model's at the same size: **cache gain**, 1.000 = no better than no hint.
-
 The scenarios (`eval.c`) combine a **key distribution**, an **update pattern** and a **query mix**:
 
 - *distributions* (`workload.h`): `uniform`, `dense` (1,2,3..), `stride`, `cluster` (64 zipf-weighted clusters, log-uniform widths), `loguni` (equally many keys per binade), `pareto` (dense runs separated by huge voids), `fractal` (Cantor dust), `twoblock` (two dense blocks half the key space apart), `timestamp` (ascending, small random gaps);
@@ -90,13 +64,6 @@ A model is judged on three things, in this order. All are printed by the scoreca
 1. **Safe**: *harmful phases = 0* on the visits line: a phase is harmful when `gain < 0.98`, the hint
    makes operations touch more nodes than no hint. A model that can be slower than `nop` on some
    workload is not acceptable as a default, however well it does elsewhere.
-
-   The cache line of the scorecard (cache gains, and phases with more misses than `nop`) is a reference,
-   not part of the standard. On real hardware it misjudged: at 20M-100M keys `zoom` reads 2.1-2.3x faster
-   than `nop` (`make bench-perf`), where the cache model called them even at 4%. It counts misses of one
-   cache level and takes every hit as free, while most of the time of a descent goes to dependent L2/L3
-   hits, branch misses and instructions of the inner-node searches. It is still right about the misses
-   that reach DRAM (mostly the leaf search, which no hint avoids) and about maintenance traffic.
 2. **Accurate**: every phase with at least 2000 reads must reach, on `get`, a within-one-hop rate of
    - **easy** scenarios (`uniform`, `dense`, `stride`, `timestamp`): **95%**
    - **medium** (`cluster`, `pareto`, `fractal`): **85%**
@@ -106,14 +73,14 @@ A model is judged on three things, in this order. All are printed by the scoreca
 3. **Cheap**: table bytes per leaf and maintenance (rebuilds, repairs) are reported; `eval-check`
    lets neither grow by more than 10% without a deliberate baseline update.
 
-The headline number is `gain(geomean)` over node visits, overall and per class; the cache gains follow
-as a reference. Bigger is better; `nop` is 1.000.
+The headline number is `gain(geomean)` over node visits, overall and per class. Bigger is better; `nop`
+is 1.000.
 
 ### Regression gate
 
 `eval/baseline/<model>.tsv` is the accepted result of the model under development.
 `make eval-check` fails if any phase gets worse than it by more than 1 point of `get_near`, 3% of
-`visits`, or 10% of `B/leaf`, or disappears. Cache misses are reported, not gated. After a real improvement, `make eval-baseline` and review
+`visits`, or 10% of `B/leaf`, or disappears. After a real improvement, `make eval-baseline` and review
 the diff. Tuning a parameter, changing a model, or changing the tree in a way that moves leaves around
 should all be judged by this, not by one scenario.
 
@@ -128,11 +95,8 @@ and add a row to `SCENARIOS` with its distribution, query mix and class. A new d
 
 Single-threaded on purpose: hit rates are deterministic, so they can be compared exactly. The
 concurrent behaviour of models is tested by the test suite (`make quick`), not here. `visits` is a
-proxy: it counts node visits, not cache misses, and it prices a landing and a descent step equally.
-
-The cache model is a model: one level, LRU, no hardware prefetch (a sequential range counts every line),
-no other cores sharing the cache, no application data competing for it, and it charges a write like a
-read. The wall-clock benchmark (`make bench`) remains the check against real hardware.
+proxy: it counts node visits, not cache misses, and it prices a landing and a descent step equally. The
+wall-clock benchmarks (`make bench`, `make bench-perf`) are the check against real hardware.
 
 ## Real hardware: `make bench-perf`
 

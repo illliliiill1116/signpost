@@ -40,7 +40,6 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
     }
     SP_ASSERT(node_covers(leaf, key));
     if (found) {
-        SP_TOUCH(&node_vals(leaf, kf)[pos], sizeof(slot_t));
         if (old) *old = node_vals(leaf, kf)[pos].val;     /* the replaced value (its record: sp_retire) */
         SP_WR_REL(node_vals(leaf, kf)[pos].val, val);
         /* A quiet update: only the value changed, one atomic store, so the version goes back as it was and

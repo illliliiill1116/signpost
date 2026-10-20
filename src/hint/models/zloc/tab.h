@@ -122,14 +122,12 @@ static inline __attribute__((always_inline)) node_t *zloc_land_at(const zloc_tab
     uint64_t bucket = off >> tab->shift;
     if (bucket >= tab->nbuckets) return NULL;
     for (;;) {
-        HINT_TOUCH(&tab->entry[bucket]);
         uint64_t entry = SP_RD_ACQ(tab->entry[bucket]);     /* acquire: a sub-table's contents were published by the CAS */
         if (__builtin_expect(!hent_is_sub(entry), 1))      /* off's low shift bits: the offset into the bucket */
             return node_from_index(hent_pick(entry, (off & (((uint64_t)1 << tab->shift) - 1)) >> tab->unit));
         if (__builtin_expect(hent_is_seg(entry), 0)) return zloc_seg_land(hent_sub_ptr(entry), key);
         const zloc_tab_t *sub = hent_sub_ptr(entry);
         HINT_COUNT_LOAD();
-        HINT_TOUCH(sub);
         if (key_proj < sub->base) return node_from_index(hent_leaf(SP_RD(sub->below)));
         tab = sub;
         off = key_proj - tab->base;

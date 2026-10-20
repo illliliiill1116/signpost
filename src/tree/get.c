@@ -13,7 +13,6 @@ static inline __attribute__((always_inline)) int leaf_get(const sp_kfn_t *kf, no
     if (pos == SP_RESTART) return LEAF_RETRY;
     int found = pos < num;
     if (found) {
-        SP_TOUCH(&node_vals(leaf, kf)[pos], sizeof(slot_t));
         *x = SP_RD_ACQ(node_vals(leaf, kf)[pos].val);
     }
     if (!vl_valid(&leaf->ctrl, v)) return LEAF_RETRY;

@@ -6,7 +6,6 @@ static uint16_t next_id = 1;
 
 #if SP_FEAT_METER
 __thread uint32_t hint_loads_tl;
-sp_touch_fn_t sp_touch_fn;
 #endif
 
 sp_t *sp_new(sp_key_of_fn key_of, void *ctx)

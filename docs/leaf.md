@@ -199,7 +199,7 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
 - **Tried: the slot by interpolation, not kept (2026-10-18; branch `exp/leaf-interp`).** ALEX+ (GRE's,
   `eval/out/learned-100M.tsv`) gets YCSB C one-thread 60% faster than `zloc+key` on smooth keys (books,
   YCSB's hashed or ordered keys), with 1.4 DRAM fills per get against 3.0. A cache model of the get
-  (`eval/cache.h`, LRU, one category per line) put 1.35 of zloc's L3 misses per get on the tags, which
+  (`eval/cache.h`, since removed; LRU, one category per line) put 1.35 of zloc's L3 misses per get on the tags, which
   every get reads whole (4 lines). So a leaf kept a bound `ierr`: the most any entry is from its guess
   `(head - lo head) * num / (hi head - lo head)`, plus one per insert or removal (a guess moves by at most
   one), computed again at a split, shift or unlink, or when it outgrew three lines. A get read the heads in

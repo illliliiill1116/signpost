@@ -128,7 +128,6 @@ static void repair(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const zloc_whe
     node_t     *leaf = obs->leaf;
     hint_node_t ended;
     if (!sp_node_read(t, leaf, &ended) || ended.level != 0) return;   /* changed since the operation: the next one repairs */
-    HINT_TOUCH(&tab->entry[at->bucket]);
     uint64_t old = SP_RD(tab->entry[at->bucket]), lo_proj = zloc_start(top, ended.lo), entry;
     if (lo_proj <= at->start) {
         entry = hent_make(at->start, tab->shift, node_number(leaf), node_number(ended.next),

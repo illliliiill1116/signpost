@@ -46,10 +46,8 @@ static inline __attribute__((always_inline)) size_t scan_impl(sp_t *t, const sp_
         size_t take = num - pos;
         if (take > max - got) take = max - got;
         const slot_t *leaf_vals = node_vals(leaf, kf) + pos;   /* (out of the loop: each acquire load is a barrier) */
-        SP_TOUCH_PAR(leaf_vals, take * sizeof(slot_t));
         for (size_t i = 0; i < take; i++) vals[got + i] = SP_RD_ACQ(leaf_vals[i].val);
         if (keys) {                                       /* a tree of 8-byte keys: the heads are the keys */
-            SP_TOUCH_PAR(&node_heads(leaf)[pos], take * 8);
             for (size_t i = 0; i < take; i++) keys[got + i] = SP_RD(node_heads(leaf)[pos + i]);
         }
         sp_key_t hi   = sp_key_rd(leaf->hi);

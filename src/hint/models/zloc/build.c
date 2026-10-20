@@ -142,7 +142,6 @@ zloc_tab_t *build_table(zloc_build_t *build, uint64_t base, uint64_t last, size_
     zloc_tab_t *tab = aligned_alloc(SP_CACHE_LINE, tab_bytes(nbuckets, depth));
     if (!tab) return NULL;
     if (zloc_push(&build->made, &build->nmade, &build->cap_made, tab)) { free(tab); return NULL; }
-    HINT_TOUCH_RANGE(tab, sizeof *tab);
     tab->base         = base;
     tab->nbuckets     = nbuckets;
     tab->shift        = shift;
@@ -185,7 +184,6 @@ int build_step(zloc_build_t *build, long *budget)
         if (past < first) past = first;
         size_t inner = past - first;
         frame->from = past - 1;                             /* the next bucket starts at end: fence past-1 is at or below it */
-        HINT_TOUCH(&tab->entry[bucket]);
         *budget -= 3;                                       /* a bucket: about 10 ns (two short searches, one entry) */
 
         const uint64_t *proj = build->fence_proj;

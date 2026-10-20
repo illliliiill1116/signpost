@@ -14,8 +14,6 @@ static inline leaf_ends_t leaf_ends_rd(sp_t *t, node_t *n, uint32_t num)
     leaf_ends_t e = {0, 0, 0, 0};
     if (!num) return e;
     if (!t->kf) {                                   /* 8-byte keys: the heads are the keys (else the records are) */
-        SP_TOUCH(&node_heads(n)[0], 8);
-        SP_TOUCH_PAR(&node_heads(n)[num - 1], 8);
         e.first_head = SP_RD(node_heads(n)[0]);
         e.last_head  = SP_RD(node_heads(n)[num - 1]);
     }
@@ -71,8 +69,6 @@ size_t sp_node_kids(sp_t *t, node_t *n, hint_fence_t *out, size_t cap, hint_node
             return 0;
         }
         size_t k = num < cap ? num : cap;
-        SP_TOUCH(node_ikeys(n), k * sizeof(sp_key_t));
-        SP_TOUCH_PAR(node_kids(n), k * sizeof(slot_t));
         for (size_t i = 0; i < k; i++) {
             out[i].lo   = sp_key_rd(node_ikeys(n)[i]);
             out[i].leaf = SP_RD(node_kids(n)[i].kid);

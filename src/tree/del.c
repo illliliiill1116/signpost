@@ -23,7 +23,6 @@ static int leaf_unlink(sp_t *t, node_t **path, uint64_t *versions, uint64_t *old
     uint32_t pos = node_route_opt(parent, versions[1], dead_lo);   /* the parent's entry for dead, if still current */
     if (pos == SP_RESTART) return -1;
     if (pos == 0) return 0;                                 /* the parent's first child: it stays */
-    SP_TOUCH(&node_kids(parent)[pos - 1], 2 * sizeof(slot_t));
     node_t *left   = SP_RD(node_kids(parent)[pos - 1].kid);
     node_t *routed = SP_RD(node_kids(parent)[pos].kid);
     if (!vl_valid(&parent->ctrl, versions[1]) || routed != dead) return -1;   /* left is a real node from here on */

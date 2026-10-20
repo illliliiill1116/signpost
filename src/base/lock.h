@@ -58,7 +58,6 @@
 
 #include <stdint.h>
 #include "base/util.h"
-#include "base/touch.h"
 
 typedef uint64_t vlock_t;
 
@@ -94,7 +93,6 @@ typedef uint64_t vlock_t;
 
 static inline uint64_t vl_load(vlock_t *l)
 {
-    SP_TOUCH(l, sizeof *l);                 /* the node header: every visit starts here (touch.h) */
     return __atomic_load_n(l, __ATOMIC_ACQUIRE);
 }
 

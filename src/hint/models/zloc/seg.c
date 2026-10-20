@@ -64,14 +64,12 @@ node_t *zloc_seg_land(const zloc_seg_t *seg, sp_key_t key)
         uint64_t kh   = sp_key_head(key, SP_RD(seg->pfx[at]));
         uint32_t lt, eq;
         HINT_COUNT_LOAD();
-        HINT_TOUCH_RANGE(seg->heads[at], sizeof seg->heads[at]);
         seg_cmp(seg->heads[at], kh, &lt, &eq);
         uint32_t valid = used >= ZLOC_SEG_F ? 0xFFFFu : (1u << used) - 1;
         uint32_t c = (uint32_t)__builtin_popcount(lt & valid);
         if (__builtin_expect((eq &= valid) != 0, 0)) c += seg_ties(seg, k, node * ZLOC_SEG_F, eq, key);
         uint64_t entry = node * ZLOC_SEG_F + (c ? c - 1 : 0);   /* the last entry at or below the key */
         if (!k) {
-            HINT_TOUCH(&seg->leaf[entry]);
             leaf = SP_RD(seg->leaf[entry]);
             break;
         }
@@ -178,7 +176,6 @@ zloc_seg_t *zloc_seg_build(const zloc_build_t *build, sp_key_t first)
             }
         }
     }
-    HINT_TOUCH_RANGE(mem, at);
     return seg;
 }
 

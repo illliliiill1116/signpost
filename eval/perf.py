@@ -14,8 +14,7 @@ away entirely, and key sets built to be hard for tables (outlier, fractal, twobl
 the 50/99/99.9/99.99th percentile in ns and the slowest operation in us. Per operation, it reports:
 
   cycles, instr       core cycles and instructions
-  fill_l2 / l3 / dram demand loads that missed L1 and were filled from L2, from L3 (local CCX), from DRAM:
-                      where the misses of the cache model (eval/cache.h) would have been served
+  fill_l2 / l3 / dram demand loads that missed L1 and were filled from L2, from L3 (local CCX), from DRAM
   dtlb, walk          L1 data TLB misses, and of those the L2 TLB misses (page walks)
 
 The event names are AMD Zen's (ls_dmnd_fills_from_sys.*, ls_l1_d_tlb_miss.*); on other CPUs pass

@@ -66,16 +66,10 @@ static inline void node_insert_at(node_t *n, uint32_t pos, sp_key_t key, slot_t 
     const unsigned width = SP_LW(kf);
     SP_ASSERT(n->num < node_cap(n, kf) && pos <= n->num);
     if (node_is_leaf(n)) {
-        SP_TOUCH_PAR((char *)node_heads_w(n, width) + pos * width, (n->num - pos + 1) * width);    /* the tail moves (touch.h) */
-        SP_TOUCH_PAR(node_slots_w(n, width) + pos, (n->num - pos + 1) * sizeof(slot_t));
         node_shift_right(n, width, pos, n->num);
-        SP_TOUCH_PAR((char *)node_tags(n, width) + pos, n->num - pos + 1);
         node_tags_insert(n, width, pos, n->num, sp_tag(key));
         node_hd_set(n, width, pos, node_hkey(key, kf ? n->pfx : 0, width));
     } else {
-        SP_TOUCH_PAR(node_ikeys(n) + pos, (n->num - pos + 1) * sizeof(sp_key_t));
-        SP_TOUCH_PAR(node_iheads(n) + pos, (n->num - pos + 1) * sizeof(uint64_t));
-        SP_TOUCH_PAR(node_slots_w(n, width) + pos, (n->num - pos + 1) * sizeof(slot_t));
         node_shift_right(n, width, pos, n->num);
         sp_key_wr(node_ikeys(n)[pos], key);
         SP_WR(node_iheads(n)[pos], sp_key_head(key, n->pfx));
@@ -89,10 +83,8 @@ static inline void node_remove_at(node_t *n, uint32_t pos, const sp_kfn_t *kf)
 {
     const unsigned width = SP_LW(kf);
     SP_ASSERT(pos < n->num);
-    SP_TOUCH_PAR(node_slots_w(n, width) + pos, (n->num - pos) * sizeof(slot_t));
     node_shift_left(n, width, pos, n->num);
     if (node_is_leaf(n)) {
-        SP_TOUCH_PAR((char *)node_tags(n, width) + pos, n->num - pos);
         node_tags_remove(n, width, pos, n->num);
     }
     SP_WR(n->num, n->num - 1);
@@ -110,11 +102,7 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
     SP_ASSERT(dst->num == 0 && from <= src->num && dst->level == src->level);
     uint32_t count = src->num - from;
     slot_t  *src_slots = node_slots_w(src, width), *dst_slots = node_slots_w(dst, width);
-    SP_TOUCH_PAR(src_slots + from, count * sizeof(slot_t));
-    SP_TOUCH_PAR(dst_slots, count * sizeof(slot_t));
     if (node_is_leaf(src)) {
-        SP_TOUCH_PAR((char *)node_heads_w(src, width) + from * width, count * width);
-        SP_TOUCH_PAR(node_heads_w(dst, width), count * width);
         NODE_HEADS_AS(src, width, {
             __typeof__(heads) dst_heads = (__typeof__(heads))node_heads_w(dst, width);
             for (uint32_t i = 0; i < count; i++) {
@@ -122,16 +110,10 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
                 SP_WR_REL(dst_slots[i].val, src_slots[from + i].val);
             }
         });
-        SP_TOUCH_PAR((char *)node_tags(src, width) + from, count);
-        SP_TOUCH_PAR(node_tags(dst, width), count);
         node_tags_copy(dst, src, width, from, count);
     } else {
         sp_key_t *src_seps = node_ikeys(src), *dst_seps = node_ikeys(dst);
         uint64_t *src_heads = node_iheads(src), *dst_heads = node_iheads(dst);
-        SP_TOUCH_PAR(src_seps + from, count * sizeof(sp_key_t));
-        SP_TOUCH_PAR(dst_seps, count * sizeof(sp_key_t));
-        SP_TOUCH_PAR(src_heads + from, count * sizeof(uint64_t));
-        SP_TOUCH_PAR(dst_heads, count * sizeof(uint64_t));
         for (uint32_t i = 0; i < count; i++) {
             sp_key_wr(dst_seps[i], src_seps[from + i]);
             SP_WR(dst_heads[i], src_heads[from + i]);
@@ -148,8 +130,6 @@ static inline void node_inner_heads_at(node_t *n, unsigned p)
 {
     const sp_key_t *seps  = node_ikeys(n);
     uint64_t       *heads = node_iheads(n);
-    SP_TOUCH_PAR(seps, n->num * sizeof(sp_key_t));
-    SP_TOUCH_PAR(heads, n->num * sizeof(uint64_t));
     SP_WR(n->pfx, (uint16_t)p);
     for (uint32_t i = 0; i < n->num; i++) SP_WR(heads[i], sp_key_head(seps[i], p));
 }
@@ -159,8 +139,6 @@ static inline void node_leaf_take(node_t *n, unsigned width, uint32_t from, uint
 {
     const slot_t  *slots     = node_vals_w(n, width);
     const uint8_t *tag_bytes = (const uint8_t *)node_tags(n, width);
-    SP_TOUCH_PAR((char *)node_heads_w(n, width) + from * width, count * width);
-    SP_TOUCH_PAR(slots + from, count * sizeof(slot_t));
     for (uint32_t i = 0; i < count; i++) {
         heads[i] = node_hd(n, width, from + i);
         vals[i]  = slots[from + i].val;
@@ -176,8 +154,6 @@ static inline void node_leaf_set(node_t *n, unsigned width, const uint64_t *head
 {
     slot_t   *slots = node_vals_w(n, width);
     uint64_t *words = node_tags(n, width);
-    SP_TOUCH_PAR(node_heads_w(n, width), num * width);
-    SP_TOUCH_PAR(slots, num * sizeof(slot_t));
     for (uint32_t i = 0; i < num; i++) {
         node_hd_set(n, width, i, heads[i]);
         SP_WR_REL(slots[i].val, vals[i]);                   /* release: as node_insert_at */
@@ -215,7 +191,6 @@ static inline void node_leaf_heads_at(node_t *n, const sp_kfn_t *kf, unsigned p)
 {
     const unsigned width = SP_REC_W;
     const slot_t  *vals  = node_vals(n, kf);
-    SP_TOUCH_PAR(node_heads_w(n, width), n->num * width);
     for (uint32_t i = 0; i < n->num; i++) node_hd_set(n, width, i, node_hkey(node_record_key_(kf, vals[i].val), p, width));
     SP_WR(n->pfx, (uint16_t)p);
 }
@@ -254,7 +229,6 @@ static inline void node_leaf_heads_widen(node_t *n, unsigned p)
     const unsigned width   = SP_REC_W;
     unsigned       dropped = n->pfx - p;                    /* prefix bytes that come back into the heads */
     uint64_t       shared  = sp_key_head(n->lo, p);         /* the lower fence's bytes from p on, at the top of a word */
-    SP_TOUCH_PAR(node_heads_w(n, width), n->num * width);
     for (uint32_t i = 0; i < n->num; i++) node_hd_set(n, width, i, node_head_widen_(node_hd(n, width, i), width, shared, dropped));
     SP_WR(n->pfx, (uint16_t)p);
 }

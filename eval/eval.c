@@ -15,7 +15,6 @@
 #include <time.h>
 #include "tree/tree.h"
 #include "workload.h"
-#include "cache.h"
 
 #if !SP_FEAT_METER
 #  error "eval needs -DSP_FEAT_METER=1"
@@ -46,73 +45,6 @@ typedef struct {
 /* what one dependent model load costs, in node visits: the tables are small and stay cached, tree nodes do not */
 #define LOAD_WEIGHT 0.25
 
-/*
- * ---- the cache model (cache.h) ----
- *
- * The machine: NCACHE caches, each a fixed fraction of the full-size index of the scenario
- * (CACHE_PERMILLE, in 1/1000), sized once per scenario from its key count and never resized, so
- * every model runs on the same machine and a model's own tables compete for it like everything
- * else. The full-size index is estimated from the node geometry: leaves FILL full, plus the
- * levels above them. Model tables are not part of the estimate (a bigger model must not buy
- * itself a bigger cache). Shrinking phases then read as small data on the same machine.
- */
-#define NCACHE 3
-static const unsigned CACHE_PERMILLE[NCACHE] = {2, 10, 40};      /* 0.2%, 1%, 4% of the index */
-static const char *CACHE_NAME[NCACHE] = {"0.2", "1", "4"};
-#define FILL 0.69                                                 /* leaf fill after random inserts */
-
-static mlru_t   cache;
-static int      measuring;
-static uint64_t misses[NCACHE], dsteps[NCACHE];
-static int      step_missed;          /* caches 0..step_missed-1 missed in the current step */
-
-/*
- * A step is a dependent access (SP_TOUCH) together with the accesses issued alongside it
- * (SP_TOUCH_PAR); `steps` counts the steps that missed at least once, i.e. the misses the
- * operation waited for one after another. Misses count only while measuring; the caches are
- * fed all the time (loads and unmeasured operations warm them like anything else).
- */
-static void step_close(void)
-{
-    if (measuring) for (int k = 0; k < step_missed; k++) dsteps[k]++;
-    step_missed = 0;
-}
-
-static void touch(const void *p, size_t len, int par)
-{
-    uint64_t a = (uint64_t)(uintptr_t)p, first = a >> CACHE_LINE_SHIFT, last = (a + (len ? len : 1) - 1) >> CACHE_LINE_SHIFT;
-    if (!par) step_close();
-    for (uint64_t l = first; l <= last; l++) {
-        int m = mlru_access(&cache, l);
-        if (m > step_missed) step_missed = m;
-        if (measuring) for (int k = 0; k < m; k++) misses[k]++;
-    }
-}
-
-static double index_bytes(size_t keys)
-{
-    double per_leaf = (double)SP_CAP * FILL;
-    double leaves = (double)keys / per_leaf + 1;
-    return leaves * SP_NODE_SIZE * (1.0 + 1.0 / per_leaf);
-}
-
-static void cache_open(size_t keys)
-{
-    double b = index_bytes(keys);
-    size_t lines[NCACHE];
-    for (int i = 0; i < NCACHE; i++) lines[i] = (size_t)(b * CACHE_PERMILLE[i] / 1000.0) >> CACHE_LINE_SHIFT;
-    mlru_init(&cache, NCACHE, lines);
-    measuring = 0;
-    step_missed = 0;
-    sp_touch_fn = touch;
-}
-
-static void cache_close(void)
-{
-    sp_touch_fn = NULL;
-    mlru_free(&cache);
-}
-
 static const double TARGET_NEAR[3] = {95.0, 85.0, 70.0};      /* get within one hop of the landing, percent */
 static const char *KLASS[3] = {"easy", "medium", "hard"};
 
@@ -121,13 +53,7 @@ static double now_diff(struct timespec a, struct timespec b) { return (double)(b
 static void ph_begin(ctx_t *c)
 {
     memset(&c->t->meter, 0, sizeof c->t->meter);
-    sp_touch_fn = NULL;
     hint_stats(&c->t->hint, &c->st0);
-    sp_touch_fn = touch;
-    step_close();
-    memset(misses, 0, sizeof misses);
-    memset(dsteps, 0, sizeof dsteps);
-    measuring = 1;
     c->ops = 0;
     clock_gettime(CLOCK_MONOTONIC, &c->t0);
 }
@@ -144,14 +70,6 @@ static void ph_end(ctx_t *c, const char *phase)
     struct timespec t1;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double secs = now_diff(c->t0, t1);
-    step_close();                                             /* the last step of the phase */
-    double miss[NCACHE], dep[NCACHE];
-    for (int i = 0; i < NCACHE; i++) {
-        miss[i] = c->ops ? (double)misses[i] / (double)c->ops : 0;
-        dep[i]  = c->ops ? (double)dsteps[i] / (double)c->ops : 0;
-    }
-    measuring = 0;
-    sp_touch_fn = NULL;                                       /* the checks below must not disturb the caches */
 
     sp_stats_t st;
     char err[200];
@@ -207,28 +125,21 @@ static void ph_end(ctx_t *c, const char *phase)
     uint64_t up = 0;
     for (int op = 0; op < SP_OP_N; op++) up += m->up[op];
     double p_up = PCT(up, an);
-    sp_touch_fn = touch;
 
     const char *verdict = "";
     if (gn >= 2000) {
         if (g_near + 1e-9 >= TARGET_NEAR[c->klass]) verdict = "ok";
         else { verdict = "BELOW"; c->failed = 1; }
     }
-    printf("%-22s %-16s H=%u leaves=%-7zu | get %7llu hit %5.1f near %5.1f miss %5.1f | wr %7llu hit %5.1f near %5.1f miss %5.1f | hops %.2f loads %.2f visits %.2f gain %.2f | %5.1f B/leaf rb %llu rp %llu | %.2f Mops %s | up %.1f%% | misses/op (dependent)",
+    printf("%-22s %-16s H=%u leaves=%-7zu | get %7llu hit %5.1f near %5.1f miss %5.1f | wr %7llu hit %5.1f near %5.1f miss %5.1f | hops %.2f loads %.2f visits %.2f gain %.2f | %5.1f B/leaf rb %llu rp %llu | %.2f Mops %s | up %.1f%%\n",
            c->scen, phase, st.height, st.nodes[0], (unsigned long long)gn, g_hit, g_near, g_miss, (unsigned long long)wn, w_hit, w_near,
            w_miss, avg_hops, avg_loads, visits, gain, bpl, (unsigned long long)rebuilds, (unsigned long long)repairs,
            secs > 0 ? (double)c->ops / secs / 1e6 : 0.0, verdict, p_up);
-    for (int i = 0; i < NCACHE; i++) printf(" %s%%: %.2f (%.2f)", CACHE_NAME[i], miss[i], dep[i]);
-    printf("\n");
     if (c->tsv)
-        fprintf(c->tsv, "%s\t%s\t%s\t%u\t%zu\t%llu\t%.3f\t%.3f\t%.3f\t%llu\t%.3f\t%.3f\t%.3f\t%.4f\t%.4f\t%.4f\t%.4f\t%.2f\t%llu\t%llu\t%.3f\t%s\t%.3f",
+        fprintf(c->tsv, "%s\t%s\t%s\t%u\t%zu\t%llu\t%.3f\t%.3f\t%.3f\t%llu\t%.3f\t%.3f\t%.3f\t%.4f\t%.4f\t%.4f\t%.4f\t%.2f\t%llu\t%llu\t%.3f\t%s\t%.3f\n",
                 c->scen, phase, model_name(), st.height, st.nodes[0], (unsigned long long)gn, g_hit, g_near, g_miss,
                 (unsigned long long)wn, w_hit, w_near, w_miss, avg_hops, avg_loads, visits, gain, bpl, (unsigned long long)rebuilds,
                 (unsigned long long)repairs, secs > 0 ? (double)c->ops / secs / 1e6 : 0.0, KLASS[c->klass], p_up);
-    if (c->tsv) {
-        for (int i = 0; i < NCACHE; i++) fprintf(c->tsv, "\t%.4f\t%.4f", miss[i], dep[i]);
-        fprintf(c->tsv, "\n");
-    }
 }
 
 /* ---- operations ---- */
@@ -473,7 +384,6 @@ static void run_scenario(const scen_t *s, size_t n, uint64_t seed, FILE *tsv, in
     }
     c.log_cap = 8 * pool_n;
     pool_init(&c.pool, keys, pool_n, c.log_cap);
-    cache_open(s->kind == K_SHIFT ? 2 * n : n);              /* the machine, sized for the full index */
     c.t = sp_new(NULL, NULL);
 
     size_t perm_n = s->kind == K_SHIFT ? 2 * n : pool_n;
@@ -497,7 +407,6 @@ static void run_scenario(const scen_t *s, size_t n, uint64_t seed, FILE *tsv, in
     }
     if (c.failed) (*failed)++;
     free(perm);
-    cache_close();
     sp_free(c.t);
     pool_free(&c.pool);
     ebr_quiesce();
@@ -518,11 +427,7 @@ int main(int argc, char **argv)
     }
     FILE *tsv = NULL;
     if (tsv_path && !(tsv = fopen(tsv_path, "w"))) { perror(tsv_path); return 2; }
-    if (tsv) fputs("scenario\tphase\tmodel\theight\tleaves\tget_n\tget_hit\tget_near\tget_miss\twr_n\twr_hit\twr_near\twr_miss\thops\tloads\tvisits\tgain\tbytes_per_leaf\trebuilds\trepairs\tmops\tclass\tup", tsv);
-    if (tsv) {
-        for (int i = 0; i < NCACHE; i++) fprintf(tsv, "\tmiss_%s\tstep_%s", CACHE_NAME[i], CACHE_NAME[i]);
-        fputs("\n", tsv);
-    }
+    if (tsv) fputs("scenario\tphase\tmodel\theight\tleaves\tget_n\tget_hit\tget_near\tget_miss\twr_n\twr_hit\twr_near\twr_miss\thops\tloads\tvisits\tgain\tbytes_per_leaf\trebuilds\trepairs\tmops\tclass\tup\n", tsv);
 
     printf("model=%s key_bits=%d node_size=%d cap=%zu max_hops=%d n=%zu seed=%llu\n", model_name(), 64, SP_NODE_SIZE,
            (size_t)SP_CAP, SP_HINT_MAX_HOPS, n, (unsigned long long)seed);

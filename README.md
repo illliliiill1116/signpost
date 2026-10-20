@@ -31,8 +31,6 @@ Each directory depends only on the ones above it in this list.
    [src/hint/types.h](src/hint/types.h) (`sp_node_read`, `sp_node_kids`, `sp_node_cover`; events
    carry their fences as values): no tree headers, no `struct sp`, no node fields. If a model needs
    something else from the tree, add a service there. `make lint-hint` (part of `make quick`) checks it.
-   Report the table memory the model reads and writes with `HINT_TOUCH` / `HINT_TOUCH_PAR` /
-   `HINT_TOUCH_RANGE` (hint/types.h): the evaluation charges the model for its cache misses with them.
 2. Add `SP_HINT_<NAME>` to [src/base/config.h](src/base/config.h) and one `#elif` to `hint.h`.
 3. Add a line to `FEATURE_SETS` in the Makefile. The whole suite then runs against it.
 

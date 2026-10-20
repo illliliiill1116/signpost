@@ -48,7 +48,6 @@ static inline uint32_t node_heads_lb(node_t *n, unsigned width, uint32_t num, ui
     node_prefetch_heads(n, width, num);
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH((char *)node_heads_w(n, width) + mid * width, width);
         if (node_hd(n, width, mid) < key_head) lo = mid + 1;
         else                                   hi = mid;
     }
@@ -117,7 +116,6 @@ static inline uint32_t node_route(node_t *n, sp_key_t key)
     uint32_t lo = 0, hi = n->num;          /* first index with seps[i] > key */
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH(&heads[mid], sizeof *heads);
         if (heads[mid] != key_head ? heads[mid] < key_head : sp_key_le(seps[mid], key)) lo = mid + 1;
         else                                                                            hi = mid;
     }
@@ -205,7 +203,6 @@ static inline __attribute__((always_inline)) uint32_t node_leaf_heads_find_(node
     const uint64_t  pattern   = 0x0101010101010101ull * sp_tag(key);   /* the key's tag in every byte */
     const uint64_t  key_head  = node_hkey(key, kf ? SP_RD(n->pfx) : 0, width);
     uint64_t        matches[GROUPS_MAX] = {0};
-    SP_TOUCH(tag_words, tag_bytes);
 #if SP_TAG_SIMD
     /* 32 tags per compare. Vector loads are plain loads: a benign race with the relaxed word stores
      * of a writer (the result is discarded unless the version validates), so not under tsan. They
@@ -235,7 +232,6 @@ static inline __attribute__((always_inline)) uint32_t node_leaf_heads_find_(node
         if (from > 64 * group) match &= ~(uint64_t)0 << (from - 64 * group);           /* not before from */
         for (; match; match &= match - 1) {                 /* each set bit, lowest first */
             uint32_t pos = 64 * group + (uint32_t)__builtin_ctzll(match);
-            SP_TOUCH((char *)node_heads_w(n, width) + pos * width, width);
             if (node_hd(n, width, pos) == key_head) return pos;
         }
     }
@@ -290,7 +286,6 @@ static inline uint32_t node_route_opt(node_t *n, uint64_t v, sp_key_t key)
     int             validated = 0;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        SP_TOUCH(&heads[mid], sizeof *heads);
         uint64_t head = SP_RD(heads[mid]);
         int      le   = head != key_head ? head < key_head : node_route_tie_(n, v, mid, key, &validated);
         if (le < 0) return SP_RESTART;
