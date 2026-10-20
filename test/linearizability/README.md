@@ -18,6 +18,8 @@ Porcupine is a linearizability checker made for this: given operations with call
 3. **Rounds.** Each round uses new watched keys, in the same gaps between background keys and so in the same leaves, one offset further on. A thread moves to the next round on its own, after its share of operations. This keeps every key's history short; see Limits.
 4. **The end.** The main thread reads every watched key once more (recorded) and runs `sp_check`.
 
+With `--start empty` there is no filling and no warm-up. The tree grows from one leaf while the recorded operations run, so its root splits under them, and zloc builds its first tables meanwhile. A run that has not finished after `--time-limit-s` (default 120) fails as a hang.
+
 Every put of a watched key writes a value no other put writes, so a value read back names its put. In `--mode string` the value is a record that holds its key (`key_of`). A watched key's value is its record's address with the low bit set (`key_of` clears it), so a scan's values tell watched records from background ones without reading either. A watched key's record is never freed while the tree is alive: the free function given to `sp_retire` overwrites the record's key bytes instead. That keeps the values unique, and a tree that still read a retired record would compare against a wrong key and give a wrong answer, which the checker would see. Background records are freed for real, so `MODE=asan` and `MODE=tsan` builds see reads of freed records.
 
 ## Scans
@@ -43,14 +45,17 @@ Not checked: that each leaf is read as one snapshot. The recorder does not know 
 
 ## Runs
 
-`make linearizability` runs each configuration in `LINEARIZABILITY_RUNS` once per seed in `LINEARIZABILITY_SEEDS`, each on a new tree. The configurations are `mode:recording threads:watched keys per round`:
+`make linearizability` runs each configuration in `LINEARIZABILITY_RUNS` once per seed in `LINEARIZABILITY_SEEDS`, each on a new tree. The configurations are `mode:recording threads:watched keys per round:start`:
 
 | run | what it stresses |
 |---|---|
-| `u64:8:256`, `string:8:256` | many keys, a few writers each, all over the tree |
-| `u64:16:8`, `string:16:8` | a few keys every thread fights over |
+| `u64:8:256:full`, `string:8:256:full` | many keys, a few writers each, all over the tree |
+| `u64:16:8:full`, `string:16:8:full` | a few keys every thread fights over |
+| `u64:8:256:empty`, `string:8:256:empty` | a tree that grows from empty: root splits, the model's first tables |
 
-`MODE=tsan make linearizability` does the same under ThreadSanitizer.
+Every run happens twice: once on the normal build, and once on a build with schedule noise (`SP_FEAT_NOISE`, `src/base/config.h`). In the noise build, one version-lock step in 8 pauses for a random length, now and then for microseconds. These pauses fall between a reader's loads and its validation, and inside every writer's critical section. A race needs two threads within the same few nanoseconds; the pauses stretch those windows, so random scheduling hits them far more often. The test in `test/linearizability/mutations.md` shows what the noise buys.
+
+`MODE=tsan make linearizability` does the same under ThreadSanitizer, and `MODE=asan` under AddressSanitizer.
 
 ## Output and failures
 

@@ -13,6 +13,8 @@
  *                  operations keep splitting, shifting and being unlinked. They run alone for --warm-up-ms
  *                  first, so that recording starts on a tree already being reshaped. These are not
  *                  recorded: keys are independent of each other, so linearizability is decided key by key.
+ *                  --start empty skips the filling and the warm-up: the tree grows from one leaf while
+ *                  the recorded operations run, its root splitting under them.
  *
  * The run goes through ROUNDS rounds, each on its own watched keys (the same gaps between background keys,
  * one offset further on), so that no key's history grows long: the checker's search keeps a set of
@@ -45,10 +47,12 @@
  * removed, 0 not found / updated / not present; output is the value found, the value a put replaced or a
  * delete removed (else 0); call and return are CLOCK_MONOTONIC nanoseconds.
  */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include "tree/tree.h"
 #include "test.h"
 
@@ -94,6 +98,7 @@ typedef struct {
     unsigned     threads, churn_threads, watched_count;   /* watched keys per round */
     size_t       ops_per_thread;
     unsigned     warm_up_ms;
+    int          start_empty;      /* --start empty: no background keys at first, no warm-up */
     uint64_t     seed;
     key_bytes_t *watched_keys;     /* ROUNDS * watched_count */
     uint32_t    *sorted;           /* the watched keys' indices, round by round, each round's in key order */
@@ -445,8 +450,8 @@ static void thread_main(void *argument, int index)
 static size_t write_history(const run_t *run, FILE *out)
 {
     size_t written = 0;
-    fprintf(out, "# signpost history mode=%s threads=%u churn_threads=%u watched_keys=%u rounds=%u ops_per_thread=%zu seed=%llu\n",
-            run->string_mode ? "string" : "u64", run->threads, run->churn_threads, run->watched_count, ROUNDS,
+    fprintf(out, "# signpost history mode=%s start=%s threads=%u churn_threads=%u watched_keys=%u rounds=%u ops_per_thread=%zu seed=%llu\n",
+            run->string_mode ? "string" : "u64", run->start_empty ? "empty" : "full", run->threads, run->churn_threads, run->watched_count, ROUNDS,
             run->ops_per_thread, (unsigned long long)run->seed);
     for (unsigned client = 0; client <= run->threads; client++) {
         const history_t *history = &run->histories[client];
@@ -484,10 +489,19 @@ static void free_everything(run_t *run)
     free(run->sorted);
 }
 
+/* a run that has not finished after --time-limit-s is stuck: a lost wakeup, a livelock, a loop in the tree */
+static void time_limit_reached(int signal_number)
+{
+    (void)signal_number;
+    static const char message[] = "history_recorder: FAIL time limit reached: the run hangs\n";
+    if (write(2, message, sizeof message - 1) < 0) {}
+    _exit(124);
+}
+
 static void usage(void)
 {
     fprintf(stderr, "usage: history_recorder [--mode u64|string] [--threads N] [--churn-threads N] [--watched-keys N (per round)]\n"
-                    "                        [--ops N (per thread)] [--warm-up-ms N] [--seed N] --out FILE\n");
+                    "                        [--start full|empty] [--ops N (per thread)] [--warm-up-ms N] [--time-limit-s N] [--seed N] --out FILE\n");
     exit(2);
 }
 
@@ -495,6 +509,7 @@ int main(int argc, char **argv)
 {
     run_t       run    = {.threads = 8, .churn_threads = 4, .watched_count = 256, .ops_per_thread = 100000, .warm_up_ms = 200, .seed = 1};
     const char *output = NULL;
+    unsigned    time_limit_s = 120;
     for (int i = 1; i < argc; i++) {
         const char *option = argv[i], *value = i + 1 < argc ? argv[i + 1] : NULL;
         if (!value) usage();
@@ -503,7 +518,9 @@ int main(int argc, char **argv)
         else if (!strcmp(option, "--churn-threads")) run.churn_threads = (unsigned)atoi(value);
         else if (!strcmp(option, "--watched-keys"))  run.watched_count = (unsigned)atoi(value);
         else if (!strcmp(option, "--ops"))           run.ops_per_thread = (size_t)atoll(value);
+        else if (!strcmp(option, "--start"))         run.start_empty = !strcmp(value, "empty");
         else if (!strcmp(option, "--warm-up-ms"))    run.warm_up_ms = (unsigned)atoi(value);
+        else if (!strcmp(option, "--time-limit-s"))  time_limit_s = (unsigned)atoi(value);
         else if (!strcmp(option, "--seed"))          run.seed = (uint64_t)atoll(value);
         else if (!strcmp(option, "--out"))           output = value;
         else usage();
@@ -512,13 +529,17 @@ int main(int argc, char **argv)
     if (!output || !run.threads || run.threads + run.churn_threads > 64 || !run.watched_count ||
         run.watched_count > REGIONS * (GRID / 2) || run.ops_per_thread < ROUNDS) usage();
 
+    signal(SIGALRM, time_limit_reached);
+    alarm(time_limit_s);
     run.tree = sp_new(run.string_mode ? record_key : NULL, NULL);
     choose_watched_keys(&run);
     for (unsigned c = 0; c < run.threads; c++)
         if (run.string_mode) run.watched_records[c] = malloc(run.ops_per_thread * sizeof(record_t *));
 
-    for (unsigned region = 0; region < REGIONS; region++)
-        for (unsigned j = 0; j < GRID; j++) put_background(&run, region, j);
+    if (run.start_empty) run.warm_up_ms = 0;
+    else
+        for (unsigned region = 0; region < REGIONS; region++)
+            for (unsigned j = 0; j < GRID; j++) put_background(&run, region, j);
 
     /* the recording threads finish on their own; the churn threads run until they have */
     pthread_t  handles[64];

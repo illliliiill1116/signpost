@@ -64,13 +64,16 @@ test: $(TBIN)
 
 # ---- linearizability (test/linearizability/README.md) ----
 # history_recorder runs concurrent gets, puts, deletes and scans and writes them down; the Go checker
-# (Porcupine) decides whether each key's history is linearizable (a scan as what it saw of each key). Each run is "mode:recording threads:watched keys":
-# many keys with a few writers each, and a few keys that every thread fights over; every run once per
-# seed, each on a new tree. A history that passes is deleted (they are 50-100 MB); one that fails is kept
-# in LINEARIZABILITY_DIR, with HTML timelines of the failing keys under failures/. MODE picks the build
+# (Porcupine) decides whether each key's history is linearizable (a scan as what it saw of each key).
+# Each run is "mode:recording threads:watched keys per round:start": many keys with a few writers
+# each, a few keys that every thread fights over, and a tree that grows from empty while it is
+# recorded (its root splits under the operations). Every run once per seed, each on a new tree, and
+# once more with schedule noise (SP_FEAT_NOISE: random pauses in the version lock, which widen race
+# windows). A history that passes is deleted (they are 50-100 MB); one that fails is kept in
+# LINEARIZABILITY_DIR, with HTML timelines of the failing keys under failures/. MODE picks the build
 # (MODE=tsan: the same runs under ThreadSanitizer, slower).
-LINEARIZABILITY_RUNS    := u64:8:256 u64:16:8 string:8:256 string:16:8
-LINEARIZABILITY_SEEDS   := 1 2 3 4 5 6 7 8 9 10
+LINEARIZABILITY_RUNS    := u64:8:256:full u64:16:8:full u64:8:256:empty string:8:256:full string:16:8:full string:8:256:empty
+LINEARIZABILITY_SEEDS   := 1 2 3 4 5
 LINEARIZABILITY_OPS     := 100000
 LINEARIZABILITY_CHURN   := 4
 LINEARIZABILITY_DIR     := build/linearizability
@@ -83,16 +86,18 @@ $(LINEARIZABILITY_CHECKER): test/linearizability/checker/main.go test/linearizab
 	cd test/linearizability/checker && go test -count=1 . && go build -o $(CURDIR)/$@ .
 
 linearizability: $(B)/history_recorder $(LINEARIZABILITY_CHECKER)
+	@$(MAKE) --no-print-directory BTAG=$(BTAG)-noise EXTRA="$(EXTRA) -DSP_FEAT_NOISE=1" $(B)-noise/history_recorder
 	@mkdir -p $(LINEARIZABILITY_DIR)
-	@for run in $(LINEARIZABILITY_RUNS); do for seed in $(LINEARIZABILITY_SEEDS); do \
-	    mode=$${run%%:*}; rest=$${run#*:}; threads=$${rest%%:*}; keys=$${rest#*:}; \
-	    history=$(LINEARIZABILITY_DIR)/$$mode-$$threads-threads-$$keys-keys-seed-$$seed.tsv; \
-	    echo "== $$mode, $$threads threads on $$keys keys per round, $(LINEARIZABILITY_CHURN) churning, seed $$seed"; \
-	    $(B)/history_recorder --mode $$mode --threads $$threads --watched-keys $$keys --churn-threads $(LINEARIZABILITY_CHURN) \
+	@for recorder in $(B)/history_recorder $(B)-noise/history_recorder; do \
+	for run in $(LINEARIZABILITY_RUNS); do for seed in $(LINEARIZABILITY_SEEDS); do \
+	    set -- $$(echo $$run | tr : ' '); mode=$$1; threads=$$2; keys=$$3; start=$$4; \
+	    history=$(LINEARIZABILITY_DIR)/$$mode-$$threads-threads-$$keys-keys-$$start-seed-$$seed.tsv; \
+	    echo "== $$recorder: $$mode, $$threads threads on $$keys keys per round, $$start start, $(LINEARIZABILITY_CHURN) churning, seed $$seed"; \
+	    $$recorder --mode $$mode --threads $$threads --watched-keys $$keys --start $$start --churn-threads $(LINEARIZABILITY_CHURN) \
 	        --ops $(LINEARIZABILITY_OPS) --seed $$seed --out $$history || exit 1; \
 	    $(LINEARIZABILITY_CHECKER) -visualize-dir $(LINEARIZABILITY_DIR)/failures $$history || exit 1; \
 	    rm -f $$history; \
-	done; done
+	done; done; done
 
 # ---- matrix ----
 # Each entry is "tag:flags". Add a line per switch as features appear; every

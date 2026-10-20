@@ -37,6 +37,7 @@
  *                        RELAY_STEP 256 entries per relay step, RELAY_EVERY 8 (one hit in 8 takes a step),
  *                        LENS_ROOM 4 bytes of the common key prefix kept in the projections
  *   SP_FEAT_METER   0  count hint landing outcomes per operation type (eval/ needs it)
+ *   SP_FEAT_NOISE   0  random short pauses in the version lock, to widen race windows (test/linearizability)
  *   SP_FEAT_HUGEPAGE  1  ask for transparent huge pages for the node arena (madvise; chunks are 2 MB)
  *   SP_NODE_SIZE 2048  bytes per node
  *   SP_ARENA_BITS  25  nodes are named by SP_ARENA_BITS-bit indices; the arena hands out at most 2^bits
@@ -89,6 +90,16 @@
  */
 #ifndef SP_FEAT_METER
 #define SP_FEAT_METER 0
+#endif
+
+/*
+ * Schedule noise for the concurrency tests (lock.h, vl_noise): now and then a pause of random length at
+ * every version-lock step, between a reader's loads and its validation and inside every writer's
+ * critical section. A race needs two threads in the same few nanoseconds; the pauses stretch those
+ * windows so that random scheduling meets them. Off = zero cost.
+ */
+#ifndef SP_FEAT_NOISE
+#define SP_FEAT_NOISE 0
 #endif
 
 #ifndef SP_ZLOC_T

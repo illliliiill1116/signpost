@@ -91,8 +91,25 @@ typedef uint64_t vlock_t;
 #define VL_BACKOFF_MAX 256
 #endif
 
+/*
+ * SP_FEAT_NOISE (config.h): one step in 8 pauses, mostly for up to 127 pauses, one in 64 of those for
+ * 4096 (microseconds: long enough for another thread to run a whole operation or a split).
+ */
+static inline void vl_noise(void)
+{
+#if SP_FEAT_NOISE
+    static __thread uint64_t state;
+    if (!state) state = (uint64_t)(uintptr_t)&state | 1;   /* a different start in every thread */
+    state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+    if (state % 8) return;
+    unsigned pauses = (state >> 32) % 64 ? (unsigned)(state >> 40) % 128 : 4096;
+    for (unsigned i = 0; i < pauses; i++) SP_CPU_RELAX();
+#endif
+}
+
 static inline uint64_t vl_load(vlock_t *l)
 {
+    vl_noise();
     return __atomic_load_n(l, __ATOMIC_ACQUIRE);
 }
 
@@ -101,6 +118,7 @@ static inline int vl_valid(vlock_t *l, uint64_t v)
 {
     if (v & VL_WRITER)
         return 0;
+    vl_noise();
     VL_FENCE(__ATOMIC_ACQUIRE);
     return __atomic_load_n(l, __ATOMIC_RELAXED) == v;
 }
@@ -113,6 +131,7 @@ static inline int vl_upgrade(vlock_t *l, uint64_t v)
     if (!__atomic_compare_exchange_n(l, &v, v | VL_WRITER, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
         return 0;
     VL_FENCE(__ATOMIC_RELEASE);
+    vl_noise();
     return 1;
 }
 
@@ -144,6 +163,7 @@ static inline void vl_unlock(vlock_t *l)
 {
     uint64_t v = __atomic_load_n(l, __ATOMIC_RELAXED);
     SP_ASSERT(v & VL_WRITER);
+    vl_noise();
     __atomic_store_n(l, v + 1, __ATOMIC_RELEASE);
 }
 
@@ -159,6 +179,7 @@ static inline void vl_unlock(vlock_t *l)
 static inline void vl_abort(vlock_t *l, uint64_t v)
 {
     SP_ASSERT(__atomic_load_n(l, __ATOMIC_RELAXED) == (v | VL_WRITER));
+    vl_noise();
     __atomic_store_n(l, v, __ATOMIC_RELEASE);
 }
 
