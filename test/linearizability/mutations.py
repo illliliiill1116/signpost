@@ -63,6 +63,13 @@ MUTATIONS = [
     ("scan-no-validate", "scan: a leaf's copy is used without validating its version", "src/tree/scan.c",
      "        if (!vl_valid(&leaf->ctrl, v) || (chained && !sp_key_eq(lo, cur))) {",
      "        if (chained && !sp_key_eq(lo, cur)) {"),
+    # ---- keys that tie: heads and prefixes (trees with key_of) ----
+    ("unlink-no-widen", "unlink: the left leaf's range widens but its heads keep their prefix", "src/tree/del.c",
+     "        if (common < left->pfx) node_leaf_heads_widen(left, common);", "        (void)common;"),
+    ("shift-no-widen", "shift: the moved heads keep the giving leaf's prefix", "src/tree/shift.c",
+     "    if (t->kf && leaf->pfx > nb->pfx) {", "    if (0 && t->kf && leaf->pfx > nb->pfx) {"),
+    ("fast-get-no-cover", "fast get: a key not found where the heads tie with the fences is taken as absent", "src/tree/get.c",
+     "    if (r < 0 || (!r && kf && !land_leaf_covers(n, v, key))) return SLOW_PATH;", "    if (r < 0) return SLOW_PATH;"),
     # ---- memory order (x86 orders these anyway) ----
     ("key-publish-relaxed", "key fields: the pointer word relaxed (the race fixed in 37db9ee)", "src/base/key.h",
      "__atomic_load_n(&(f).pl, __ATOMIC_ACQUIRE)})", "__atomic_load_n(&(f).pl, __ATOMIC_RELAXED)})"),
@@ -76,6 +83,9 @@ MUTATIONS = [
      "next's version is taken before the leaf is validated, and a leaf's hi is its next's lo whenever both are unlocked)", "src/tree/scan.c",
      "        if (!vl_valid(&leaf->ctrl, v) || (chained && !sp_key_eq(lo, cur))) {",
      "        (void)lo; (void)chained;\n        if (!vl_valid(&leaf->ctrl, v)) {"),
+    ("control-split-no-heads", "CONTROL: a split does not take new heads at the halves' longer prefixes (harmless: "
+     "heads at a shorter prefix stay right)", "src/tree/split.c",
+     "        node_leaf_heads_update(sibling, t->kf);\n        node_leaf_heads_update(n, t->kf);", "        (void)0;"),
     ("control-put-revalidate", "CONTROL: put does not validate before upgrading (harmless: the upgrade validates)", "src/tree/put.c",
      "        if (!vl_valid(&leaf->ctrl, v)) return LEAF_RETRY;\n        if (!found && num >= SP_CAP) return LEAF_FULL;",
      "        if (!found && num >= SP_CAP) return LEAF_FULL;"),
