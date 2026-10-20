@@ -151,13 +151,20 @@ static inline node_t *land_ask(sp_t *t, sp_key_t key)
     return hint_land(&t->hint, key);
 }
 
+/* a new observation of a landing: the model's loads in land_ask (the meter's only) */
+static inline hint_obs_t obs_new(node_t *leaf, uint8_t outcome)
+{
+    hint_obs_t obs = {.leaf = leaf, .outcome = outcome};
+#if SP_FEAT_METER
+    obs.loads = hint_loads_tl > 255 ? 255 : (uint8_t)hint_loads_tl;
+#endif
+    return obs;
+}
+
 /* land with candidate n, which land_ask gave */
 static inline node_t *land_given(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, hint_obs_t *obs)
 {
-    *obs = (hint_obs_t){.leaf = NULL, .outcome = SP_OBS_NONE};
-#if SP_FEAT_METER
-    obs->loads = hint_loads_tl > 255 ? 255 : (uint8_t)hint_loads_tl;
-#endif
+    *obs = obs_new(NULL, SP_OBS_NONE);
     return land_from(t, key, n, version_out, obs);
 }
 
@@ -254,13 +261,6 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
 }
 
 
-/* the operation finished on leaf n, landed by land_leaf: the observation land_from and land_done would make */
-static inline void land_leaf_done(sp_t *t, sp_key_t key, node_t *n)
-{
-    hint_obs_t obs = {.leaf = n, .outcome = SP_OBS_HIT};
-    hint_feedback(&t->hint, t, key, &obs);
-}
-
 /* the landing was not used after all (the leaf changed under us) */
 static inline void land_failed(hint_obs_t *obs) { obs->outcome = SP_OBS_REJECTED; }
 
@@ -282,6 +282,13 @@ static inline void land_done(sp_t *t, int op, sp_key_t key, hint_obs_t *obs, nod
 #endif
     obs->leaf = leaf;
     hint_feedback(&t->hint, t, key, obs);
+}
+
+/* the operation `op` finished on leaf n, landed by land_leaf: the observation land_from would have made (all constants) */
+static inline void land_leaf_done(sp_t *t, int op, sp_key_t key, node_t *n)
+{
+    hint_obs_t obs = obs_new(n, SP_OBS_HIT);
+    land_done(t, op, key, &obs, n);
 }
 
 #endif

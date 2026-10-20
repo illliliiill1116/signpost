@@ -17,7 +17,7 @@
  *     sub-table                   [ below | c0 | c1 | c2 | c3 ]   fitted to those starts, L4..L9,
  *                                   L3      L4|L5 L6|L7 L8   L9   not to the bucket
  *
- *   - a table covers [base, base + nbuckets * 2^shift) and holds one entry per bucket (hint/entry.h):
+ *   - a table covers [base, base + nbuckets * 2^shift) and holds one entry per bucket (entry.h):
  *     a leaf pair (the leaf that holds the bucket's start, and the leaf that starts inside it, if any:
  *     "L1|L2"), or a pointer to a sub-table;
  *   - a bucket in which SP_ZLOC_T or more leaves start gets a sub-table instead, whose range is fitted to
@@ -57,6 +57,7 @@
  * Names: z is the model's state (hint_zloc_t), t the tree; a projected key is a "proj".
  *
  * Files:
+ *   entry.h     the 8-byte entry of a table: a leaf pair, or a pointer to a sub-table or a segment
  *   tab.h       a table, the lens (projections past a shared prefix), the landing: the read side
  *   relay.h     the state of a relay and of the tables it builds
  *   internal.h  what the files below share

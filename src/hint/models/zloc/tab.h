@@ -24,7 +24,7 @@
 #ifndef SP_HINT_ZLOC_TAB_H
 #define SP_HINT_ZLOC_TAB_H
 
-#include "hint/entry.h"
+#include "hint/models/zloc/entry.h"
 #include "hint/types.h"
 #include "hint/models/zloc/seg.h"
 
@@ -37,7 +37,7 @@ typedef struct zloc_tab {
     uint16_t unit;          /* hent_unit_shift(shift): the unit of an entry's next_at */
     uint32_t bad_landings;  /* sampled bad landings since the table was built (a racy counter: hints only) */
     uint32_t lens_off;      /* the top table: its lens' offset (0: plain projections); 0 in sub-tables */
-    uint64_t entry[];       /* nbuckets entries (hint/entry.h), relaxed atomic words; a top table's lens follows */
+    uint64_t entry[];       /* nbuckets entries (entry.h), relaxed atomic words; a top table's lens follows */
 } zloc_tab_t;
 
 /* how a hierarchy projects keys (Lens, above): from byte `offset` on; `prefix` holds bytes [0, offset) */
@@ -89,7 +89,7 @@ static inline uint64_t zloc_proj(const zloc_tab_t *top, sp_key_t key)
  * Where a leaf starts, as a projection: the least projection whose keys are all >= the leaf's lo. That is
  * lo's projection when it is all of lo (sp_key_proj_exact: every 8-byte key), else one more: a key with
  * the same projection as a longer lo may be below it. Every entry is made from these, so a leaf it names
- * starts at or below the keys it serves (hint/entry.h), whatever the keys' lengths. Which leaves hold keys
+ * starts at or below the keys it serves (entry.h), whatever the keys' lengths. Which leaves hold keys
  * of a bucket is another question, answered by lo's own projection (zloc_proj): a run of leaves whose lo
  * all project to P starts at P + 1, but their keys land at P.
  */

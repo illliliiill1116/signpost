@@ -44,24 +44,18 @@ static __attribute__((noinline)) int get_impl(sp_t *t, sp_key_t key, node_t *can
  * The common case: the model's candidate cand is the leaf that covers the key (land_leaf), then the
  * lookup and the observation of a direct hit, all without a store (stores are what limits how many
  * lookups the CPU overlaps). Anything else (no candidate, a node above the leaves, a step right, a lock, a torn read):
- * SLOW_PATH, and get_impl does it all again from the same candidate. Not under SP_FEAT_METER, whose
- * counters belong to land_done.
+ * SLOW_PATH, and get_impl does it all again from the same candidate.
  */
 static inline __attribute__((always_inline)) int get_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, node_t *cand, uint64_t *val)
 {
-#if SP_FEAT_METER
-    (void)t; (void)kf; (void)key; (void)cand; (void)val;
-    return SLOW_PATH;
-#else
     uint64_t v, x = 0;
     node_t  *n = land_leaf(t, key, cand, &v, kf != NULL);   /* lazy (8-byte keys: a tie is the key itself, cheap) */
     if (!n) return SLOW_PATH;
     int r = leaf_get(kf, n, v, key, &x);
     if (r < 0 || (!r && kf && !land_leaf_covers(n, v, key))) return SLOW_PATH;   /* absent: only if the key is in n's range */
-    land_leaf_done(t, key, n);
+    land_leaf_done(t, SP_OP_GET, key, n);
     if (r && val) *val = x;
     return r;
-#endif
 }
 
 /* a valid key (callers check it) */

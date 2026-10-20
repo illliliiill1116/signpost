@@ -1,5 +1,5 @@
 /*
- * entry.h -- the 8-byte table entry of zloc's tables (hint/models/zloc/).
+ * entry.h -- the 8-byte entry of zloc's tables.
  *
  * A table cuts the projected key space into buckets of 2^shift keys. Each bucket's entry is one word,
  * either a LEAF PAIR or a pointer to a SUB-TABLE:
@@ -32,8 +32,8 @@
  * general) to be a projection at and above which every key is >= the leaf's lo: lo's own projection
  * only if it is all of lo; for a longer lo, one more (zloc/tab.h, zloc_start).
  */
-#ifndef SP_HINT_ENTRY_H
-#define SP_HINT_ENTRY_H
+#ifndef SP_HINT_ZLOC_ENTRY_H
+#define SP_HINT_ZLOC_ENTRY_H
 
 #include <stdint.h>
 #include "base/config.h"
