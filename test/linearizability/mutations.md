@@ -30,7 +30,7 @@ Every mutation is an exact text replacement in `src/`. If its text is no longer 
 | `unlink-parent-quiet` | unlink: the parent's version is not bumped | survived | caught | `sp_check` |
 | `node-freed-now` | unlink: the dead leaf freed without a grace period | survived | survived | (asan: no) |
 | `record-freed-now` | `sp_retire` frees without a grace period | caught | caught | checker (a poisoned record) |
-| `ebr-enter-unfenced` | `ebr_enter`: release store and acquire load instead of seq_cst (x86: no `mfence`) | survived | survived | (tsan, asan: no) |
+| `ebr-enter-unfenced` | `ebr_enter`: release store and acquire load instead of seq_cst (x86: no `mfence`) | survived | survived | GenMC (test/model-checking) |
 | `scan-no-validate` | scan: a leaf's copy used without validating it | caught | caught | scan order |
 | `unlink-no-widen` | unlink: the left leaf's range widens but its heads keep their prefix | caught | caught | hang |
 | `shift-no-widen` | shift: the moved heads keep the giving leaf's prefix | caught | caught | hang |
@@ -40,8 +40,8 @@ Every mutation is an exact text replacement in `src/`. If its text is no longer 
 | `long-prefix-equal` | keys: a key longer than 8 bytes equals the longer keys it is a prefix of | caught | caught | hang |
 | `pinf-by-head` | keys: a key whose first 8 bytes are 0xFF is taken for +infinity | caught | caught | hang |
 | `heads-retaken-off-by-one` | leaf: heads taken again one byte past the new prefix | caught | caught | crash |
-| `key-publish-relaxed` | key fields: the pointer word relaxed (the race fixed in 37db9ee) | survived | survived | tsan: once in three runs |
-| `value-store-relaxed` | insert: the value stored relaxed | survived | survived | tsan |
+| `key-publish-relaxed` | key fields: the pointer word relaxed (the race fixed in 37db9ee) | survived | survived | GenMC; tsan once in three runs |
+| `value-store-relaxed` | insert: the value stored relaxed | survived | survived | harmless under C11 (GenMC); tsan reports it |
 | `control-no-on-shift` | CONTROL: the model is not told of a shift left | survived | survived | (must survive) |
 | `control-scan-chain-check` | CONTROL: scan does not check that the next leaf starts where the last ended | survived | survived | (must survive) |
 | `control-put-revalidate` | CONTROL: put does not validate before upgrading | survived | survived | (must survive) |
@@ -89,11 +89,12 @@ Which run catches a mutation varies between runs, because scheduling is random. 
   - Every path to an unlinked leaf is closed: hand-over-hand descents fail their validation, and hint landings reject `SP_LEVEL_DEAD`.
   - What remains is a reader that read the leaf before the unlink, comparing the leaf's fence bytes just before its validation fails. If the bytes are freed early, that comparison reads freed memory.
   - The grace period exists for this, and the window is too narrow even for AddressSanitizer here.
-- **`ebr-enter-unfenced`** is a StoreLoad reordering, the one reordering x86 does. The window is a store-buffer drain, and a pause put inside it would drain the buffer and close it. Testing does not reach it. A model checker (GenMC) over `ebr_enter` and `try_advance` would.
-- **`key-publish-relaxed` and `value-store-relaxed`** are orderings that x86 gives anyway. On x86 only ThreadSanitizer can see them, and only when the two accesses happen to meet while it watches. A weakly ordered machine (ARM) would show them for real.
+- **`ebr-enter-unfenced`** is a StoreLoad reordering, the one reordering x86 does. The window is a store-buffer drain, and a pause put inside it would drain the buffer and close it, so testing does not reach it. GenMC (`test/model-checking/epoch_reclamation.c`) catches it in under a second, even under x86's TSO.
+- **`key-publish-relaxed`** is an ordering that x86 gives anyway. On x86 only ThreadSanitizer sees it, and only when the two accesses happen to meet while it watches. GenMC (`key_publication.c`) catches it under every memory model.
+- **`value-store-relaxed`** turned out to be harmless under C11, which GenMC (`record_publication.c`) shows. A reader dereferences a record only after its version validates, and the version lock's fences already order the record before that. ThreadSanitizer reports it because its build drops those fences. The release stays, free on x86, so that ThreadSanitizer sees the order.
 
 ## Limits
 
 - A mutation is a guess at a bug. Surviving bugs that look like none of these are not ruled out.
-- On x86, a pass says nothing about memory order. That needs ARM hardware or a model checker.
+- On x86, a pass says nothing about memory order. `test/model-checking/` checks the lock-free protocols under the C11 and IMM models instead, which shows that every fence and acquire / release they hold is needed (or, for the value stores, not).
 - Mutations that change results only under rare timing are caught by chance: three seeds per mutation found them here. More seeds would find more.

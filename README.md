@@ -20,6 +20,7 @@ Each directory depends only on the ones above it in this list.
 | `include/` | the public API, `signpost.h` | |
 | `eval/` | hint evaluation: scenarios, scoring standard, regression baseline (`make eval`) | all of the above |
 | `test/` | one program per layer (`t_*.c`), auto-discovered | |
+| `test/model-checking/` | the lock-free protocols under GenMC: every execution the C11 and weak hardware models allow (`make model-check`, needs Docker) | lock.h, key.h, mutate.h, ebr.c |
 | `test/linearizability/` | concurrent histories checked for linearizability with Porcupine (`make linearizability`, needs Go) | the public API |
 
 ## Adding a hint model
@@ -45,6 +46,7 @@ candidate may be a node on any level, not only a leaf: the landing walks right a
     make quick           # the everyday check: debug + tsan, default features (zloc hint) and every other hint model
     make matrix          # every mode x every feature set; slow, run before a release
     make linearizability # concurrent get/put/delete/scan histories checked with Porcupine (test/linearizability/README.md; needs Go)
+    make model-check     # the lock-free protocols under GenMC, weak memory models included (test/model-checking/README.md; needs Docker)
     make eval            # how good is each hint model? see eval/README.md (about 10 s per model)
     make eval-check      # fail if the model under development regressed against eval/baseline/
     make bench-perf      # real throughput and hardware counters per hint model (eval/README.md)

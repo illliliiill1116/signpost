@@ -66,8 +66,9 @@ typedef uint64_t vlock_t;
  * -fsanitize=thread), so the tsan build drops them. What tsan then checks is
  * that no PLAIN (non-atomic) access to node data races with a writer -- which
  * is exactly what the SP_RD/SP_WR discipline is for. The fence ordering itself
- * is verified by the argument above and by the torn-read test on a weakly
- * ordered machine, not by tsan.
+ * is checked by test/model-checking/version_lock.c under GenMC, on every
+ * execution the C11 and IMM models allow: each fence dropped is caught there
+ * (and passes on x86's TSO), not by tsan.
  */
 #if defined(__SANITIZE_THREAD__)
 #  define VL_FENCE(order) ((void)0)

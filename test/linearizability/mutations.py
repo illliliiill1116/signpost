@@ -87,7 +87,7 @@ MUTATIONS = [
     ("key-publish-relaxed", "key fields: the pointer word relaxed (the race fixed in 37db9ee)", "src/base/key.h",
      "__atomic_load_n(&(f).pl, __ATOMIC_ACQUIRE)})", "__atomic_load_n(&(f).pl, __ATOMIC_RELAXED)})"),
     ("value-store-relaxed", "insert: the value stored relaxed (a record's contents not published)", "src/node/mutate.h",
-     "    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: the record behind a value is visible to its readers */",
+     "    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: its record visible to readers (the lock's fences give that too, but tsan drops them) */",
      "    SP_WR(node_slots_w(n, width)[pos].val, s.val);"),
     # ---- controls: harmless by design ----
     ("control-no-on-shift", "CONTROL: the model is not told of a shift left (harmless: the valid-start lemma)", "src/tree/shift.c",

@@ -4,6 +4,7 @@
 # make ablation    what each of zloc's mechanisms earns (eval/ablation.py)
 # make lint-hint   hint models use only the hint API (part of quick)
 # make linearizability   record concurrent histories and check them with Porcupine (test/linearizability; needs Go)
+# make model-check  the lock-free protocols under GenMC, weak memory models included (test/model-checking; needs Docker)
 # make matrix      the full sweep over MODES x FEATURE_SETS (see below); slow, run it before a release
 # make clean
 #
@@ -104,6 +105,13 @@ linearizability: $(B)/history_recorder $(LINEARIZABILITY_CHECKER)
 # how strong is it? one planted concurrency bug at a time (test/linearizability/mutations.md); about 45 minutes
 linearizability-mutations:
 	python3 test/linearizability/mutations.py --mode $(MODE)
+
+# ---- model checking (test/model-checking/README.md) ----
+# The lock-free protocols (version lock, key and record publication, EBR) under GenMC, on every execution
+# the C11 model and a weak hardware model allow, each also with a fence or an acquire / release dropped,
+# which must be caught. Needs Docker and the genmc/genmc image; about a minute.
+model-check:
+	python3 test/model-checking/check.py
 
 # ---- matrix ----
 # Each entry is "tag:flags". Add a line per switch as features appear; every
@@ -300,4 +308,4 @@ bench-ext: xbench-sp
 	done
 	@rm -rf build/ext/w
 
-.PHONY: all test quick lint-hint linearizability linearizability-mutations ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp
+.PHONY: all test quick lint-hint linearizability linearizability-mutations model-check ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp

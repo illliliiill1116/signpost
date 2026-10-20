@@ -74,7 +74,7 @@ static inline void node_insert_at(node_t *n, uint32_t pos, sp_key_t key, slot_t 
         sp_key_wr(node_ikeys(n)[pos], key);
         SP_WR(node_iheads(n)[pos], sp_key_head(key, n->pfx));
     }
-    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: the record behind a value is visible to its readers */
+    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: its record visible to readers (the lock's fences give that too, but tsan drops them) */
     SP_WR(n->num, n->num + 1);
 }
 
