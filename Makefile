@@ -3,6 +3,7 @@
 # make quick       the everyday check: debug + tsan, default features and the hostile hint (a few minutes)
 # make ablation    what each of zloc's mechanisms earns (eval/ablation.py)
 # make lint-hint   hint models use only the hint API (part of quick)
+# make linearizability   record concurrent histories and check them with Porcupine (test/linearizability; needs Go)
 # make matrix      the full sweep over MODES x FEATURE_SETS (see below); slow, run it before a release
 # make clean
 #
@@ -60,6 +61,38 @@ $(B):
 
 test: $(TBIN)
 	@for t in $(TBIN); do echo "== $$t"; $$t || exit 1; done
+
+# ---- linearizability (test/linearizability/README.md) ----
+# history_recorder runs concurrent gets, puts and deletes and writes them down; the Go checker (Porcupine)
+# decides whether each key's history is linearizable. Each run is "mode:recording threads:watched keys":
+# many keys with a few writers each, and a few keys that every thread fights over; every run once per
+# seed, each on a new tree. A history that passes is deleted (they are 50-100 MB); one that fails is kept
+# in LINEARIZABILITY_DIR, with HTML timelines of the failing keys under failures/. MODE picks the build
+# (MODE=tsan: the same runs under ThreadSanitizer, slower).
+LINEARIZABILITY_RUNS    := u64:8:256 u64:16:8 string:8:256 string:16:8
+LINEARIZABILITY_SEEDS   := 1 2 3 4 5 6 7 8 9 10
+LINEARIZABILITY_OPS     := 100000
+LINEARIZABILITY_CHURN   := 4
+LINEARIZABILITY_DIR     := build/linearizability
+LINEARIZABILITY_CHECKER := build/linearizability-checker
+
+$(B)/history_recorder: test/linearizability/history_recorder.c test/test.h $(LIB) | $(B)
+	$(CC) $(CFLAGS) -Itest $< $(LIB) -o $@ $(LDFLAGS) -lm
+
+$(LINEARIZABILITY_CHECKER): test/linearizability/checker/main.go test/linearizability/checker/go.mod
+	cd test/linearizability/checker && go test -count=1 . && go build -o $(CURDIR)/$@ .
+
+linearizability: $(B)/history_recorder $(LINEARIZABILITY_CHECKER)
+	@mkdir -p $(LINEARIZABILITY_DIR)
+	@for run in $(LINEARIZABILITY_RUNS); do for seed in $(LINEARIZABILITY_SEEDS); do \
+	    mode=$${run%%:*}; rest=$${run#*:}; threads=$${rest%%:*}; keys=$${rest#*:}; \
+	    history=$(LINEARIZABILITY_DIR)/$$mode-$$threads-threads-$$keys-keys-seed-$$seed.tsv; \
+	    echo "== $$mode, $$threads threads on $$keys keys per round, $(LINEARIZABILITY_CHURN) churning, seed $$seed"; \
+	    $(B)/history_recorder --mode $$mode --threads $$threads --watched-keys $$keys --churn-threads $(LINEARIZABILITY_CHURN) \
+	        --ops $(LINEARIZABILITY_OPS) --seed $$seed --out $$history || exit 1; \
+	    $(LINEARIZABILITY_CHECKER) -visualize-dir $(LINEARIZABILITY_DIR)/failures $$history || exit 1; \
+	    rm -f $$history; \
+	done; done
 
 # ---- matrix ----
 # Each entry is "tag:flags". Add a line per switch as features appear; every
@@ -256,4 +289,4 @@ bench-ext: xbench-sp
 	done
 	@rm -rf build/ext/w
 
-.PHONY: all test quick lint-hint ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp
+.PHONY: all test quick lint-hint linearizability ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp
