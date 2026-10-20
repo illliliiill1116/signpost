@@ -28,7 +28,7 @@
  *   sp_key_hash(k)                  a hash of every byte (fingerprints); h * C for an 8-byte key
  *   sp_key_cpl(a, b)                the length of the common prefix (reads bytes when the heads are equal)
  *   sp_key_prefix(k, n)             the first n bytes of k (n <= length; borrows k's bytes)
- *   sp_key_rd / sp_key_wr           a key field shared with lock-free readers (two relaxed words: a
+ *   sp_key_rd / sp_key_wr           a key field shared with lock-free readers (two words, the pointer published: a
  *                                   reader may see a torn key, which version validation discards)
  *
  * For the hint layer (models never see more than this):
@@ -189,12 +189,17 @@ static inline sp_key_t sp_key_prefix(sp_key_t k, size_t n)
     return (sp_key_t){head, (n > 8 ? k.pl & SP_KEY_PTR_ : 0) | (uint64_t)n << 56};
 }
 
-#define sp_key_rd(f) ((sp_key_t){__atomic_load_n(&(f).h, __ATOMIC_RELAXED), __atomic_load_n(&(f).pl, __ATOMIC_RELAXED)})
+/*
+ * The word with the pointer is stored with release and loaded with acquire: a reader that sees a new copy's
+ * pointer sees the bytes written into it before (tree/keys.h, key_own). Version validation cannot give
+ * that: a reader may compare the bytes before it validates. (x86: plain moves either way.)
+ */
+#define sp_key_rd(f) ((sp_key_t){__atomic_load_n(&(f).h, __ATOMIC_RELAXED), __atomic_load_n(&(f).pl, __ATOMIC_ACQUIRE)})
 #define sp_key_wr(f, k)                                                   \
     do {                                                                  \
         sp_key_t sp_kw_ = (k);                                            \
         __atomic_store_n(&(f).h, sp_kw_.h, __ATOMIC_RELAXED);             \
-        __atomic_store_n(&(f).pl, sp_kw_.pl, __ATOMIC_RELAXED);           \
+        __atomic_store_n(&(f).pl, sp_kw_.pl, __ATOMIC_RELEASE);           \
     } while (0)
 
 static inline uint64_t sp_key_proj(sp_key_t k)                 { return sp_key_head(k, 0); }
