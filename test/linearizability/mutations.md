@@ -32,13 +32,24 @@ Every mutation is an exact text replacement in `src/`. If its text is no longer 
 | `record-freed-now` | `sp_retire` frees without a grace period | caught | caught | checker (a poisoned record) |
 | `ebr-enter-unfenced` | `ebr_enter`: release store and acquire load instead of seq_cst (x86: no `mfence`) | survived | survived | (tsan, asan: no) |
 | `scan-no-validate` | scan: a leaf's copy used without validating it | caught | caught | scan order |
+| `unlink-no-widen` | unlink: the left leaf's range widens but its heads keep their prefix | caught | caught | hang |
+| `shift-no-widen` | shift: the moved heads keep the giving leaf's prefix | caught | caught | hang |
+| `fast-get-no-cover` | fast get: a key not found where the heads tie with the fences is taken as absent | caught | caught | checker |
+| `leaf-tie-first-only` | leaf search: among entries whose tag and head equal the key's, only the first is compared | caught | caught | checker |
+| `short-prefix-equal` | keys: two keys of up to 8 bytes with equal heads compare equal (`"ab"` == `"ab\0"`) | survived | caught | hang, hard keys only |
+| `long-prefix-equal` | keys: a key longer than 8 bytes equals the longer keys it is a prefix of | caught | caught | hang |
+| `pinf-by-head` | keys: a key whose first 8 bytes are 0xFF is taken for +infinity | caught | caught | hang |
+| `heads-retaken-off-by-one` | leaf: heads taken again one byte past the new prefix | caught | caught | crash |
 | `key-publish-relaxed` | key fields: the pointer word relaxed (the race fixed in 37db9ee) | survived | survived | tsan: once in three runs |
 | `value-store-relaxed` | insert: the value stored relaxed | survived | survived | tsan |
 | `control-no-on-shift` | CONTROL: the model is not told of a shift left | survived | survived | (must survive) |
 | `control-scan-chain-check` | CONTROL: scan does not check that the next leaf starts where the last ended | survived | survived | (must survive) |
 | `control-put-revalidate` | CONTROL: put does not validate before upgrading | survived | survived | (must survive) |
+| `control-split-no-heads` | CONTROL: a split does not take new heads at the halves' longer prefixes | survived | survived | (must survive) |
 
-**8 of 18 caught at first, 14 of 18 now; no control failed.**
+**15 of 26 caught at first, 22 of 26 now; no control failed.**
+
+The eight mutations from `unlink-no-widen` through `heads-retaken-off-by-one` target how keys that tie are handled. In their rows, "first suite" means the suite just before hard keys were added.
 
 Which run catches a mutation varies between runs, because scheduling is random. Some mutations are caught by the plain build in one run and by the noise build in the next. The table gives where they were caught in the latest run.
 
@@ -63,6 +74,15 @@ Which run catches a mutation varies between runs, because scheduling is random. 
   - The scan loads next's version before it validates the current leaf, and a leaf's hi equals its next's lo whenever both are unlocked: split, shift and unlink change both fences under both locks.
   - So once the version checks pass, next's lo is the current leaf's hi.
 - Removing the check is harmless, so it became a control.
+
+**URL keys already reach most tie paths; hard keys add the short ones.**
+- Seven of the eight key-shape mutations were caught before hard keys existed, by the URL-like string keys.
+- Three things make even those keys tie:
+  - every one of them starts with the same 8 bytes (`https://`), so a fence comparison falls to the tie path on nearly every operation;
+  - a leaf of a record tree keeps heads of a few bytes, so heads tie inside a leaf all the time;
+  - a split takes the shortest separator (`"apr"`), so prefix relations between a separator and real keys are everywhere.
+- Only keys of up to 8 bytes that are prefixes of each other (`short-prefix-equal`) needed the hard keys.
+- The hard keys found no bug in the tree itself, on the release build or under ThreadSanitizer.
 
 **What survives, and why.**
 - **`node-freed-now`** only breaks memory safety, never a result.
