@@ -38,12 +38,17 @@
  * header stays readable, and a tree that still read a retired record would see a wrong key and give a
  * wrong answer the checker can catch. Background records are freed for real (asan / tsan builds see them).
  *
+ * --mode hard is --mode string with keys made to tie (make_hard_key): long shared prefixes, zero bytes,
+ * 0xFF heads, keys that are prefixes of others, lengths up to 255.
+ *
  * At the end the main thread reads every watched key of every round once more (recorded as one more client)
  * and runs sp_check on the tree.
  *
- * Output, one operation per line (tab separated), after a header line starting with '#':
- *     client  operation  key  input  result  output  call  return
- * operation is get, put, delete or scan (one line per key a scan observed); key is the key's bytes in hex;
+ * Output, tab separated: a header line starting with '#'; one line per watched key,
+ *     key  id  bytes in hex
+ * then one line per operation,
+ *     client  operation  key id  input  result  output  call  return
+ * operation is get, put, delete or scan (one line per key a scan observed);
  * input is put's value or the scan's number within its client (else 0); result is 1 found / inserted /
  * removed, 0 not found / updated / not present; output is the value found, the value a put replaced or a
  * delete removed (else 0); call and return are CLOCK_MONOTONIC nanoseconds.
@@ -83,7 +88,7 @@ typedef struct {
 
 typedef struct {
     uint8_t len;
-    uint8_t bytes[63];
+    uint8_t bytes[SP_KEY_MAX_LEN];
 } key_bytes_t;
 
 /* a record of a tree with key_of (--mode string) */
@@ -96,6 +101,7 @@ typedef struct {
 typedef struct {
     sp_t        *tree;
     int          string_mode;
+    int          hard_keys;        /* --mode hard: string keys made to tie */
     unsigned     threads, churn_threads, watched_count;   /* watched keys per round */
     size_t       ops_per_thread;
     unsigned     warm_up_ms;
@@ -136,9 +142,48 @@ static history_entry_t *history_add(history_t *history)
 
 /* ---- keys ---- */
 
-/* the key at `offset` in `region`: 8 bytes big-endian (u64), or a URL-like string with a long shared prefix */
+/*
+ * --mode hard: keys made to tie (docs/keys.md), in the order of (region, offset). The first byte is the
+ * region; then a filler that depends on it: nothing, 60 equal bytes (heads that tie past any prefix) or
+ * 9 zero bytes. The last region is 8 bytes of 0xFF instead (heads like +infinity's). Then the background
+ * slot j in 2 bytes, where a background key ends. A watched key (offset j * SPACING + w) goes on: the
+ * byte w - 1 (round 0: a zero byte, so "...j" < "...j\0"), then a tail of zero, 0xFF and letter bytes of
+ * a length that depends on the key, up to the 255-byte limit (the last round's keys are all 255 bytes). So each background key is a prefix of the
+ * watched keys after it.
+ */
+static void make_hard_key(unsigned region, unsigned offset, key_bytes_t *key)
+{
+    unsigned j = offset / SPACING, w = offset % SPACING, len = 0;
+    uint8_t *b = key->bytes;
+    if (region == REGIONS - 1) {
+        memset(b, 0xFF, 8);
+        len = 8;
+    } else {
+        b[len++] = (uint8_t)region;
+        if (region % 3 == 1) { memset(b + len, 'P', 60); len += 60; }
+        if (region % 3 == 2) { memset(b + len, 0, 9); len += 9; }
+    }
+    b[len++] = (uint8_t)(j >> 8);
+    b[len++] = (uint8_t)j;
+    if (w) {
+        b[len++] = (uint8_t)(w - 1);
+        unsigned tail = w % 3 == 0 ? 0 : w % 3 == 1 ? (j + w) % 9 : (j * 7 + w * 13) % 192;
+        if (len + tail > SP_KEY_MAX_LEN || w == SPACING - 1) tail = SP_KEY_MAX_LEN - len;   /* the last round's: 255 bytes */
+        for (unsigned i = 0; i < tail; i++) {
+            unsigned kind = (j * 31 + w * 17 + i * 7) % 5;
+            b[len++] = kind == 0 ? 0x00 : kind == 1 ? 0xFF : (uint8_t)('a' + i % 3);
+        }
+    }
+    key->len = (uint8_t)len;
+}
+
+/* the key at `offset` in `region`: 8 bytes big-endian (u64), a URL-like string with a long shared prefix, or a hard key */
 static void make_key(const run_t *run, unsigned region, unsigned offset, key_bytes_t *key)
 {
+    if (run->hard_keys) {
+        make_hard_key(region, offset, key);
+        return;
+    }
     if (run->string_mode) {
         key->len = (uint8_t)snprintf((char *)key->bytes, sizeof key->bytes, "https://example.com/tenant/%02u/item/%06u", region, offset);
         return;
@@ -462,20 +507,26 @@ static void thread_main(void *argument, int index)
 
 /* ---- the run ---- */
 
+static const char *mode_name(const run_t *run) { return run->hard_keys ? "hard" : run->string_mode ? "string" : "u64"; }
+
 static size_t write_history(const run_t *run, FILE *out)
 {
     size_t written = 0;
     fprintf(out, "# signpost history mode=%s start=%s threads=%u churn_threads=%u watched_keys=%u rounds=%u ops_per_thread=%zu seed=%llu\n",
-            run->string_mode ? "string" : "u64", run->start_empty ? "empty" : "full", run->threads, run->churn_threads, run->watched_count, ROUNDS,
+            mode_name(run), run->start_empty ? "empty" : "full", run->threads, run->churn_threads, run->watched_count, ROUNDS,
             run->ops_per_thread, (unsigned long long)run->seed);
+    for (uint32_t w = 0; w < ROUNDS * run->watched_count; w++) {
+        const key_bytes_t *key = &run->watched_keys[w];
+        char               hex[2 * sizeof key->bytes + 1];
+        for (unsigned b = 0; b < key->len; b++) sprintf(hex + 2 * b, "%02x", key->bytes[b]);
+        hex[2 * key->len] = 0;
+        fprintf(out, "key\t%u\t%s\n", w, hex);
+    }
     for (unsigned client = 0; client <= run->threads; client++) {
         const history_t *history = &run->histories[client];
         for (size_t i = 0; i < history->count; i++) {
             const history_entry_t *entry = &history->entries[i];
-            const key_bytes_t     *key   = &run->watched_keys[entry->watched];
-            char                   hex[2 * sizeof key->bytes + 1];
-            for (unsigned b = 0; b < key->len; b++) sprintf(hex + 2 * b, "%02x", key->bytes[b]);
-            fprintf(out, "%u\t%s\t%s\t%llu\t%u\t%llu\t%lld\t%lld\n", client, op_names[entry->op], hex,
+            fprintf(out, "%u\t%s\t%u\t%llu\t%u\t%llu\t%lld\t%lld\n", client, op_names[entry->op], entry->watched,
                     (unsigned long long)entry->input, entry->result, (unsigned long long)entry->output,
                     (long long)entry->call, (long long)entry->ret);
         }
@@ -515,7 +566,7 @@ static void time_limit_reached(int signal_number)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: history_recorder [--mode u64|string] [--threads N] [--churn-threads N] [--watched-keys N (per round)]\n"
+    fprintf(stderr, "usage: history_recorder [--mode u64|string|hard] [--threads N] [--churn-threads N] [--watched-keys N (per round)]\n"
                     "                        [--start full|empty] [--ops N (per thread)] [--warm-up-ms N] [--time-limit-s N] [--seed N] --out FILE\n");
     exit(2);
 }
@@ -528,7 +579,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         const char *option = argv[i], *value = i + 1 < argc ? argv[i + 1] : NULL;
         if (!value) usage();
-        if      (!strcmp(option, "--mode"))          run.string_mode = !strcmp(value, "string");
+        if      (!strcmp(option, "--mode"))          run.string_mode = strcmp(value, "u64") != 0, run.hard_keys = !strcmp(value, "hard");
         else if (!strcmp(option, "--threads"))       run.threads = (unsigned)atoi(value);
         else if (!strcmp(option, "--churn-threads")) run.churn_threads = (unsigned)atoi(value);
         else if (!strcmp(option, "--watched-keys"))  run.watched_count = (unsigned)atoi(value);
@@ -587,7 +638,7 @@ int main(int argc, char **argv)
     fclose(out);
     printf("%s: %zu recorded operations on %zu keys in %.2f s (%zu scans, %.1f values each), %u churn windows (with the warm-up), "
            "%zu keys, height %u, %zu leaves unlinked\n",
-           run.string_mode ? "string" : "u64", entries, final_reads, seconds, run.scans,
+           mode_name(&run), entries, final_reads, seconds, run.scans,
            run.scans ? (double)run.scan_values / (double)run.scans : 0.0, run.churn_rounds, stats.keys, stats.height, stats.unlinked);
 
     free_everything(&run);

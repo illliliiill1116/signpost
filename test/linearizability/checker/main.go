@@ -119,7 +119,10 @@ var keyModel = porcupine.Model{
 	},
 }
 
-// readHistory returns the operations of every key, and the history's header line.
+// keyBytes holds every key's bytes in hex, by the id the history names it with.
+var keyBytes = map[string]string{}
+
+// readHistory returns the operations of every key (by id), and the history's header line.
 func readHistory(path string) (map[string][]porcupine.Operation, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -137,6 +140,10 @@ func readHistory(path string) (map[string][]porcupine.Operation, string, error) 
 			continue
 		}
 		fields := strings.Split(line, "\t")
+		if len(fields) == 3 && fields[0] == "key" {
+			keyBytes[fields[1]] = fields[2]
+			continue
+		}
 		if len(fields) != 8 {
 			return nil, "", fmt.Errorf("%s:%d: %d fields, expected 8", path, lineNumber, len(fields))
 		}
@@ -153,6 +160,9 @@ func readHistory(path string) (map[string][]porcupine.Operation, string, error) 
 			return nil, "", fmt.Errorf("%s:%d: unknown operation %q", path, lineNumber, operation)
 		}
 		key := fields[2]
+		if _, known := keyBytes[key]; !known {
+			return nil, "", fmt.Errorf("%s:%d: key %s has no key line", path, lineNumber, key)
+		}
 		byKey[key] = append(byKey[key], porcupine.Operation{
 			ClientId: int(numbers[0]),
 			Input:    operationInput{operation: operation, value: uint64(numbers[1])},
@@ -183,13 +193,14 @@ func checkUniqueValues(byKey map[string][]porcupine.Operation) error {
 	return nil
 }
 
-// keyLabel is the key as text when it is printable (string keys), else its hex.
-func keyLabel(hexKey string) string {
+// keyLabel is the key with this id: as text when it is printable (string keys), else in hex.
+func keyLabel(id string) string {
+	hexKey := keyBytes[id]
 	bytes := make([]byte, 0, len(hexKey)/2)
 	for i := 0; i+1 < len(hexKey); i += 2 {
 		b, err := strconv.ParseUint(hexKey[i:i+2], 16, 8)
 		if err != nil || b < 0x20 || b > 0x7E {
-			return hexKey
+			return "0x" + hexKey
 		}
 		bytes = append(bytes, byte(b))
 	}

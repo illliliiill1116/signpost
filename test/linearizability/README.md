@@ -6,7 +6,7 @@ It has two parts:
 
 | part | language | does |
 |---|---|---|
-| `history_recorder.c` | C, links `libsignpost.a` | runs the threads and writes down every operation on the watched keys: client, operation, key, input, result, output, call time, return time |
+| `history_recorder.c` | C, links `libsignpost.a` | runs the threads and writes down every operation on the watched keys: client, operation, key (an id; each key's bytes are listed once at the top), input, result, output, call time, return time |
 | `checker/` | Go, [Porcupine](https://github.com/anishathalye/porcupine) | reads the history and decides, key by key, whether it is linearizable |
 
 Porcupine is a linearizability checker made for this: given operations with call and return times and a sequential model, it searches for a valid order of the moments (Wing & Gong, with Lowe's cache). Linearizability is a local property: a history is linearizable if the history of each key is. So the checker splits the history by key and checks every key on its own against a one-key model (absent, or present with a value), in parallel.
@@ -20,7 +20,7 @@ Porcupine is a linearizability checker made for this: given operations with call
 
 With `--start empty` there is no filling and no warm-up. The tree grows from one leaf while the recorded operations run, so its root splits under them, and zloc builds its first tables meanwhile. A run that has not finished after `--time-limit-s` (default 120) fails as a hang.
 
-Every put of a watched key writes a value no other put writes, so a value read back names its put. In `--mode string` the value is a record that holds its key (`key_of`). A watched key's value is its record's address with the low bit set (`key_of` clears it), so a scan's values tell watched records from background ones without reading either. A watched key's record is never freed while the tree is alive: the free function given to `sp_retire` overwrites the record's key bytes instead. That keeps the values unique, and a tree that still read a retired record would compare against a wrong key and give a wrong answer, which the checker would see. Background records are freed for real, so `MODE=asan` and `MODE=tsan` builds see reads of freed records.
+Every put of a watched key writes a value no other put writes, so a value read back names its put. In `--mode string` and `--mode hard` the value is a record that holds its key (`key_of`). A watched key's value is its record's address with the low bit set (`key_of` clears it), so a scan's values tell watched records from background ones without reading either. A watched key's record is never freed while the tree is alive: the free function given to `sp_retire` overwrites the record's key bytes instead. That keeps the values unique, and a tree that still read a retired record would compare against a wrong key and give a wrong answer, which the checker would see. Background records are freed for real, so `MODE=asan` and `MODE=tsan` builds see reads of freed records.
 
 ## Scans
 
@@ -49,9 +49,22 @@ Not checked: that each leaf is read as one snapshot. The recorder does not know 
 
 | run | what it stresses |
 |---|---|
-| `u64:8:256:full`, `string:8:256:full` | many keys, a few writers each, all over the tree |
-| `u64:16:8:full`, `string:16:8:full` | a few keys every thread fights over |
-| `u64:8:256:empty`, `string:8:256:empty` | a tree that grows from empty: root splits, the model's first tables |
+| `*:8:256:full` | many keys, a few writers each, all over the tree |
+| `*:16:8:full` | a few keys every thread fights over |
+| `*:8:256:empty` | a tree that grows from empty: root splits, the model's first tables |
+
+Each runs with three kinds of key:
+
+- **`u64`:** 8-byte keys.
+- **`string`:** URL-like keys of one shape, `https://example.com/tenant/NN/item/NNNNNN`. They share a long prefix, which the leaves' prefixes absorb.
+- **`hard`:** strings made to tie, the cases of `docs/keys.md` that the leaves and zloc's segments handle out of the common path:
+  - 60 equal bytes, so heads tie past any prefix;
+  - runs of zero bytes;
+  - a region whose keys start with 8 bytes of 0xFF, so their heads look like +infinity's;
+  - background keys that are prefixes of the watched keys after them (`"..j"` < `"..j\0"` < `"..j\0..."`);
+  - tails of zero, 0xFF and letter bytes, up to the 255-byte limit.
+
+  Ties make a search compare whole keys, a leaf's range move its prefix (heads widened or taken again), and zloc fall back to its byte-compared segments.
 
 Every run happens twice: once on the normal build, and once on a build with schedule noise (`SP_FEAT_NOISE`, `src/base/config.h`). In the noise build, one version-lock step in 8 pauses for a random length, now and then for microseconds. These pauses fall between a reader's loads and its validation, and inside every writer's critical section. A race needs two threads within the same few nanoseconds; the pauses stretch those windows, so random scheduling hits them far more often. [mutations.md](mutations.md) shows what the noise buys.
 

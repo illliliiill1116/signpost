@@ -65,14 +65,16 @@ test: $(TBIN)
 # ---- linearizability (test/linearizability/README.md) ----
 # history_recorder runs concurrent gets, puts, deletes and scans and writes them down; the Go checker
 # (Porcupine) decides whether each key's history is linearizable (a scan as what it saw of each key).
-# Each run is "mode:recording threads:watched keys per round:start": many keys with a few writers
-# each, a few keys that every thread fights over, and a tree that grows from empty while it is
-# recorded (its root splits under the operations). Every run once per seed, each on a new tree, and
+# Each run is "mode:recording threads:watched keys per round:start": u64 keys, string keys, and hard
+# keys (strings made to tie: shared prefixes, zero bytes, 0xFF heads, prefixes of each other, 255
+# bytes); many keys with a few writers each, a few keys that every thread fights over, and a tree that
+# grows from empty while it is recorded (its root splits under the operations). Every run once per seed, each on a new tree, and
 # once more with schedule noise (SP_FEAT_NOISE: random pauses in the version lock, which widen race
 # windows). A history that passes is deleted (they are 50-100 MB); one that fails is kept in
 # LINEARIZABILITY_DIR, with HTML timelines of the failing keys under failures/. MODE picks the build
 # (MODE=tsan: the same runs under ThreadSanitizer, slower).
-LINEARIZABILITY_RUNS    := u64:8:256:full u64:16:8:full u64:8:256:empty string:8:256:full string:16:8:full string:8:256:empty
+LINEARIZABILITY_RUNS    := u64:8:256:full u64:16:8:full u64:8:256:empty string:8:256:full string:16:8:full string:8:256:empty \
+                           hard:8:256:full hard:16:8:full hard:8:256:empty
 LINEARIZABILITY_SEEDS   := 1 2 3 4 5
 LINEARIZABILITY_OPS     := 100000
 LINEARIZABILITY_CHURN   := 4
