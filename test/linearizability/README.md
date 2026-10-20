@@ -35,7 +35,7 @@ The covered range is `[from, last key returned]`, or `[from, end]` when the scan
 The second and third promises come apart into one observation per key, each at its own moment:
 
 - **A watched key the scan returned with value v:** v was that key's value at some moment of the call. That is exactly a get that found v, over the scan's interval.
-- **A watched key of the current round inside the covered range that the scan did not return:** the key was not present for the whole call, so it was absent at some moment. That is a get that found nothing.
+- **A watched key inside the covered range that the scan did not return:** the key was not present for the whole call, so it was absent at some moment. That is a get that found nothing. This covers the watched keys of every round, not only the current one. The keys of earlier rounds matter most here: they mostly sit still, present or absent, so a scan that skips a present one stands out.
 
 The recorder writes both as `scan` lines in that key's history, and the model treats them as gets. The checker then has to find one order that explains them together with every get, put and delete on the key. This is sound because the real execution satisfies all of them at once. The first promise is checked in the recorder: on all keys in u64 mode, where `sp_scan_u64` returns them, and on the watched keys in string mode.
 

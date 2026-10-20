@@ -99,6 +99,10 @@ linearizability: $(B)/history_recorder $(LINEARIZABILITY_CHECKER)
 	    rm -f $$history; \
 	done; done; done
 
+# how strong is it? one planted concurrency bug at a time (test/linearizability/mutations.md); about 45 minutes
+linearizability-mutations:
+	python3 test/linearizability/mutations.py --mode $(MODE)
+
 # ---- matrix ----
 # Each entry is "tag:flags". Add a line per switch as features appear; every
 # switch must be exercised both ways.
@@ -294,4 +298,4 @@ bench-ext: xbench-sp
 	done
 	@rm -rf build/ext/w
 
-.PHONY: all test quick lint-hint linearizability ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp
+.PHONY: all test quick lint-hint linearizability linearizability-mutations ablation ablation-build matrix clean eval eval-run eval-check eval-baseline bench bench-perf bench-stress bench-ext bench-ycsb xbench-sp bench-str sbench-sp

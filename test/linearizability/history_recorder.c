@@ -23,10 +23,11 @@
  *
  * A scan is not linearizable as a whole (include/signpost.h), but what it promises comes apart into one
  * observation per key, each at its own moment during the call. A watched key it returned, with value v,
- * says v was that key's value at some moment: the scan's interval as a get that found v. A watched key of
- * the thread's current round inside the range the scan covered that it did not return says the key was
- * absent at some moment (else it was present for the whole call and had to be returned): a get that found
- * nothing. Both go into that key's history, so the checker finds one order that explains them together
+ * says v was that key's value at some moment: the scan's interval as a get that found v. A watched key (of
+ * any round) inside the range the scan covered that it did not return says the key was absent at some
+ * moment (else it was present for the whole call and had to be returned): a get that found nothing. The
+ * keys of earlier rounds matter most there: they mostly sit still, present or absent, so a scan that
+ * skips one of them stands out. Both go into that key's history, so the checker finds one order that explains them together
  * with every get, put and delete. The order of the returned keys is checked here.
  *
  * Every put of a watched key writes a value no other put writes, so a value read back names the put it
@@ -309,10 +310,24 @@ static void add_scan_observation(run_t *run, unsigned client, uint64_t serial, u
                                                               .watched = watched, .op = OP_SCAN, .result = (uint8_t)found};
 }
 
+/* whether the watched key `watched` is among returned[0..count), which is in key order */
+static int returned_holds(const run_t *run, const uint32_t *returned, size_t count, uint32_t watched)
+{
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int    c   = key_compare(&run->watched_keys[returned[mid]], &run->watched_keys[watched]);
+        if (!c) return 1;
+        if (c < 0) lo = mid + 1;
+        else       hi = mid;
+    }
+    return 0;
+}
+
 /*
  * A scan from a random start, for up to SCAN_MAX values. Recorded: the watched keys it returned (found,
- * with their values), and this round's watched keys inside the range it covered that it did not return
- * (absent at some moment). The range covered is [from, the last key returned], or [from, the end] when
+ * with their values), and the watched keys of every round inside the range it covered that it did not
+ * return (absent at some moment). The range covered is [from, the last key returned], or [from, the end] when
  * it returned fewer than it asked for; in string mode a background record's key cannot be read, so the
  * range ends at the last watched key returned (a smaller range: fewer observations, none of them wrong).
  */
@@ -354,7 +369,7 @@ static void run_scan(run_t *run, unsigned client, uint64_t serial, unsigned roun
     for (size_t i = 0; i < returned_count; i++)
         add_scan_observation(run, client, serial, returned[i], returned_values[i], 1, call, ret);
 
-    /* this round's watched keys in [from, end] that were not returned */
+    /* the watched keys in [from, end] that were not returned */
     key_bytes_t end;
     int         to_the_end = count < max;
     if (!to_the_end) {
@@ -366,13 +381,13 @@ static void run_scan(run_t *run, unsigned client, uint64_t serial, unsigned roun
             return;                                         /* no key of the range is known: nothing more to say */
         }
     }
-    size_t last = (size_t)(round + 1) * run->watched_count;
-    for (size_t p = round_lower_bound(run, round, &from); p < last; p++) {
-        uint32_t watched = run->sorted[p];
-        if (!to_the_end && key_compare(&run->watched_keys[watched], &end) > 0) break;
-        int seen = 0;
-        for (size_t i = 0; i < returned_count && !seen; i++) seen = returned[i] == watched;
-        if (!seen) add_scan_observation(run, client, serial, watched, 0, 0, call, ret);
+    for (unsigned r = 0; r < ROUNDS; r++) {
+        size_t last = (size_t)(r + 1) * run->watched_count;
+        for (size_t p = round_lower_bound(run, r, &from); p < last; p++) {
+            uint32_t watched = run->sorted[p];
+            if (!to_the_end && key_compare(&run->watched_keys[watched], &end) > 0) break;
+            if (!returned_holds(run, returned, returned_count, watched)) add_scan_observation(run, client, serial, watched, 0, 0, call, ret);
+        }
     }
 }
 
