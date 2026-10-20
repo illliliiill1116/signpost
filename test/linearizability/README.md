@@ -53,7 +53,7 @@ Not checked: that each leaf is read as one snapshot. The recorder does not know 
 | `u64:16:8:full`, `string:16:8:full` | a few keys every thread fights over |
 | `u64:8:256:empty`, `string:8:256:empty` | a tree that grows from empty: root splits, the model's first tables |
 
-Every run happens twice: once on the normal build, and once on a build with schedule noise (`SP_FEAT_NOISE`, `src/base/config.h`). In the noise build, one version-lock step in 8 pauses for a random length, now and then for microseconds. These pauses fall between a reader's loads and its validation, and inside every writer's critical section. A race needs two threads within the same few nanoseconds; the pauses stretch those windows, so random scheduling hits them far more often. The test in `test/linearizability/mutations.md` shows what the noise buys.
+Every run happens twice: once on the normal build, and once on a build with schedule noise (`SP_FEAT_NOISE`, `src/base/config.h`). In the noise build, one version-lock step in 8 pauses for a random length, now and then for microseconds. These pauses fall between a reader's loads and its validation, and inside every writer's critical section. A race needs two threads within the same few nanoseconds; the pauses stretch those windows, so random scheduling hits them far more often. [mutations.md](mutations.md) shows what the noise buys.
 
 `MODE=tsan make linearizability` does the same under ThreadSanitizer, and `MODE=asan` under AddressSanitizer.
 
@@ -73,6 +73,7 @@ To run the two parts by hand:
 
 ## Limits
 
-- **History length per key.** For every state it reaches, Porcupine's search keeps the set of operations it has already placed in order. That costs about n² / 8 bytes for n operations on one key, so 200,000 operations on one key need about 5 GB, and the checker runs one key per CPU at a time. The rounds keep each key at about 200 to 3,500 operations. The checker refuses a key with more than `-max-operations-per-key` (default 40,000) rather than run out of memory.
+- **History length per key.** For every state it reaches, Porcupine's search keeps the set of operations it has already placed in order. That costs about n² / 8 bytes for n operations on one key, so 200,000 operations on one key need about 5 GB, and the checker runs one key per CPU at a time. The rounds keep each key at a few hundred to about ten thousand operations, scan observations included. The checker refuses a key with more than `-max-operations-per-key` (default 40,000) rather than run out of memory.
 - **Timestamps** are taken outside the call, so each recorded interval contains the real one, and the check stays sound. Wide intervals only make it more lenient.
-- **Coverage is random.** A pass means no violation in these interleavings, on this machine. More seeds, `MODE=tsan` (different timing) and other node sizes (`EXTRA=-DSP_NODE_SIZE=256`) widen it.
+- **Coverage is random.** A pass means no violation in these interleavings, on this machine. More seeds, `MODE=tsan` (different timing) and other node sizes (`EXTRA=-DSP_NODE_SIZE=256`) widen it. [mutations.md](mutations.md) measures what the suite catches: 14 of 18 planted concurrency bugs.
+- **Memory order.** x86 keeps loads in order and stores in order, so a missing acquire or release changes no result there. Only ThreadSanitizer sees such a bug on x86, and only sometimes. A weakly ordered machine (ARM) or a model checker is needed. The same holds for the one reordering x86 does make, a store followed by a load, inside a window too narrow to hit.
