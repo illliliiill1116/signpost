@@ -155,7 +155,7 @@ static int fit_kmin(zloc_fit_t *fit, struct sp *t, long *budget)
     zloc_build_t *build = &fit->build;
     hint_node_t   leaf;
     for (; fit->fence_at < build->count && *budget > 0; fit->fence_at++, *budget -= 64)
-        if (sp_node_read(t, build->fences[fit->fence_at].leaf, &leaf) && leaf.level == 0 && leaf.num) {
+        if (sp_node_ends(t, build->fences[fit->fence_at].leaf, &leaf) && leaf.level == 0 && leaf.num) {
             fit->min_proj = zloc_proj_lens(&fit->lens, leaf.first);
             return 1;
         }
@@ -168,7 +168,7 @@ static int fit_kmax(zloc_fit_t *fit, struct sp *t, long *budget)
     hint_node_t leaf;
     for (; fit->fence_at > 0 && *budget > 0; *budget -= 64) {
         fit->fence_at--;
-        if (sp_node_read(t, fit->build.fences[fit->fence_at].leaf, &leaf) && leaf.level == 0 && leaf.num) {
+        if (sp_node_ends(t, fit->build.fences[fit->fence_at].leaf, &leaf) && leaf.level == 0 && leaf.num) {
             fit->max_proj = zloc_proj_lens(&fit->lens, leaf.last);
             return 1;
         }

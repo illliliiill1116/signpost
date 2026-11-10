@@ -29,6 +29,18 @@
  * leaf; if its fences now share fewer than pfx bytes, the prefix bytes go back in front of the heads
  * (node_leaf_heads_widen).
  *
+ * A leaf's tail. An insert does not look for its key's place: it writes the entry after the last one
+ * (node_leaf_append), and the leaf remembers how many of its entries, from the first, are in key order
+ * (`sorted`); the rest, the tail, are in the order they came. A lookup does not need the order (it goes by
+ * the tags, search.h), so nothing is lost until something does: a scan, a split, a move to a neighbour.
+ * That one settles the leaf first (node_leaf_settle, settle.h): the tail is sorted and merged in, once
+ * for all of it. A place in a sorted leaf costs an insert a binary search and the move of half the leaf,
+ * some twenty cache lines that it touches for nothing else; and among keys whose heads are equal (URLs,
+ * paths: most neighbours) the search compares records, five of them on average, each a cache miss, one
+ * after the other, under the leaf's lock. Settling reads each record it needs once, all together. A key
+ * above every other in a leaf with no tail is in its place at the end, and the leaf stays sorted (keys
+ * that arrive in order).
+ *
  * Values are stored with release and read with acquire wherever their record may be read (key_of, or
  * the caller of get / scan): a record must be complete before its value can be seen.
  *
@@ -37,6 +49,8 @@
  *   tags.h    the 1-byte fingerprints of a leaf's keys
  *   search.h  exact and optimistic searches
  *   mutate.h  inserts, removals, splits, and a leaf's prefix length
+ *   settle.h  a leaf's tail: appends, and the tail sorted in
+ *   settle.h  a leaf's tail: appends, and the tail sorted in
  */
 #ifndef SP_NODE_H
 #define SP_NODE_H
@@ -62,13 +76,14 @@ typedef struct node {
     sp_key_t     lo;      /* sp_key_rd / sp_key_wr */
     sp_key_t     hi;
     uint16_t     num;     /* entries in use */
-    uint16_t     pfx;     /* a tree with key_of: where the node's heads start, <= the common prefix of lo and hi; else 0 */
-    uint16_t     level;   /* 0 = leaf; SP_LEVEL_DEAD once unlinked */
+    uint16_t     sorted;  /* leaf: entries [0, sorted) are in key order; [sorted, num) is its tail (below) */
+    uint8_t      pfx;     /* a tree with key_of: where the node's heads start, <= the common prefix of lo and hi; else 0 */
+    uint8_t      level;   /* 0 = leaf; SP_LEVEL_DEAD once unlinked */
     uint16_t     owner;   /* id of the owning index: node memory is shared and reused */
     uint64_t     body[];
 } node_t;
 
-#define SP_LEVEL_DEAD 0xDEADu
+#define SP_LEVEL_DEAD 0xDDu
 
 /* the whole key of a leaf entry: the record's, through key_of (NULL: 8-byte keys, the head is the key) */
 typedef struct {
@@ -80,5 +95,7 @@ typedef struct {
 #include "node/tags.h"
 #include "node/search.h"
 #include "node/mutate.h"
+#include "node/settle.h"
+#include "node/settle.h"
 
 #endif

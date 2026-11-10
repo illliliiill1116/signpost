@@ -2,6 +2,8 @@
 
 Status: decisions [L1] to [L4] taken as recommended (2026-10-03). 3a, 3b and 3c done (results under
 "Phases and gates"; 3c chose W = 4); 3d only if needed. Follows docs/keys.md (phases 1 and 2 done).
+Leaf tails (inserts appended, a leaf put in order only when something needs it) added 2026-11-10: their own
+section, before "Decisions".
 
 ## Why
 
@@ -108,8 +110,8 @@ sets of constants, not two node formats written out. That is the decision [L1].
 
 ## Hint models
 
-Unaffected: they see leaves through `sp_node_read` (fences and first / last key, which come from the records
-or the heads behind the hint API) and keep projections of their own (zloc's lens). `lint-hint` stays as is.
+Unaffected: they see leaves through `sp_node_read` (fences) and `sp_node_ends` (first / last key too, which
+come from the records or the heads behind the hint API; since leaf tails, it puts a leaf in order first) and keep projections of their own (zloc's lens). `lint-hint` stays as is.
 
 ## Checks and tests
 
@@ -242,6 +244,79 @@ Each step measured on its own (`bench-str` at 10M plus `xbench --ycsb` for 8-byt
   6.07 -> 6.44, osm +0.6% (3 runs each; within the noise on yhash and osm). The rest of the lookup is the
   table's own checks (no table, a lens, below base, past the last bucket) and the entry's decoding.
 - **3d. P2 in internal nodes,** only if routing still shows in the profile after 3b.
+
+## Leaf tails: inserts that do not look for their place (2026-11-10)
+
+**Why.** After 3a to 3c the load was the one column where signpost still trailed: 20M YCSB keys about 4.2
+Mops (ART 5.7), Common Crawl URLs 0.9 (FB+-tree 1.7). A profile of an insert into a leaf of records (URLs)
+showed where it goes, all of it under the leaf's lock:
+
+- the place among the sorted entries: a binary search of the heads and then, because neighbouring URLs
+  share their 4-byte heads, of the records: about five records per insert (counted offline on 3000 leaves
+  of real keys: 5.4 for URLs, 4.2 for titles), each a cache miss, each waiting for the one before;
+- the move of the entries above that place: half a leaf of heads, values and tags, some twenty cache
+  lines (a cold-leaf microbenchmark: 81 ns of a sorted insert against 26 ns of an append).
+
+The lookup does not need the order: it finds a key by its tag (search.h). Only a few things do.
+
+**What.** A leaf keeps `sorted` (node.h): its first `sorted` entries are in key order, the rest, its tail,
+in the order they came. An insert writes its entry after the last (`node_leaf_append`, settle.h); a key
+above every other in a leaf with no tail is in its place, so keys that arrive in order leave no tail. What
+needs the order settles the leaf first (`node_leaf_settle`): a split, a move to a neighbour (shift.c), a
+scan, and `sp_node_ends`. A tail of fewer than 4 is put in an entry at a time; a longer one is sorted by
+head, merged with the sorted entries by head, and written back once. Among equal heads the tail's entries
+are put in order by their records, and the records a run will compare are read first, one after the other,
+so their misses overlap (`node_leaf_settle_ties_`). A delete of a tail entry moves the last entry into its
+slot. The tree's shape is unchanged: `make eval-check` gives the baseline's numbers to the digit.
+
+Two smaller changes came with it. The binary search over equal heads loads the records of a probe and of
+both probes that may follow it together (two steps per wait), which alone was +7..17% on the URL load
+(three noisy rounds). A search
+for a key that ends inside its head, on a byte that is not zero, needs no record: every key with that head
+starts with it. A record tree of 8-byte integer keys then scans without reading a record.
+
+**The scan writes.** A scan that meets a tail locks the leaf with the version it read it under (an
+upgrade: it never waits while holding a lock), settles it and unlocks. It must read on under the version its
+own unlock made (`vl_unlocked`), which is still the leaf that covers its key. The first version loaded the
+version again instead: a writer could split the leaf in between, the new version validated, and the scan
+returned keys below its start. `make linearizability` caught it, at the fourth seed of the 16-thread runs;
+`scan-settle-reload` in `test/linearizability/mutations.py` plants it back.
+
+**Measured** (`eval/out/tails-20M.tsv`; against main, the runs interleaved, means of 2-4 rounds).
+
+| | main | tails | |
+|---|---|---|---|
+| YCSB 20M load, `zloc+key` / `zloc` | 4.24 / 4.21 | 6.06 / 6.07 | +43% / +44% |
+| inserts into a half-full tree, single thread, 8-byte keys in records | 3.76 | 5.65 | +50% |
+| URLs load, 1 / 16 threads | 0.79 / 8.98 | 1.16 / 12.14 | +47% / +35% |
+| titles load, 1 / 16 threads | 1.26 / 13.48 | 1.75 / 17.29 | +39% / +28% |
+| churn (delete, insert, two gets), uniform / cluster | 6.89 / 5.09 | 8.36 / 6.01 | +21% / +18% |
+| append, timestamp / pareto | 39.0 / 17.7 | 44.7 / 19.6 | +15% / +11% |
+| YCSB E, single thread, after its first third | 4.4 | 6.0 | +36% |
+| gets (C, Cz1, read), updates, window | | | level (8-byte keys' updates +4%) |
+| YCSB E1 (the first scans after the load) `zloc+key` / `zloc` | 3.95 / 3.59 | 3.86 / 2.93 | -2% / -18% |
+
+The last row is the cost: the first scans after a load sort what the load did not. On 8-byte keys without
+records a settle is most of a scan's work, so E1 there loses a fifth; from then on scans are faster than
+before (E8 `zloc+key` 27.8 -> 35.8).
+
+Against ART-OLC and HOT on the same 20M YCSB workload, the same day (they and the two morning main runs one
+after the other; main and tails interleaved in the afternoon, main measuring the same in both):
+
+| index | load | C1 | C16 | A1 | A16 | E1 | E16 | MB |
+|---|---|---|---|---|---|---|---|---|
+| ART-OLC | 5.69 | 7.26 | 66.6 | 6.16 | 46.7 | 1.19 | 10.8 | 510 |
+| HOT | 2.68 | 10.37 | 79.7 | 7.64 | 71.7 | 1.61 | 16.0 | 572 |
+| `zloc+key`, main (morning, 2 runs) | 4.15 | 10.05 | 85.0 | 8.21 | 64.5 | 4.04 | 29.8 | 640 |
+| `zloc+key`, main (afternoon, 2 runs) | 4.24 | 9.75 | 88.5 | 8.00 | 68.8 | 3.95 | 39.5 | 640 |
+| `zloc+key`, tails (2 runs) | 6.06 | 9.83 | 85.3 | 8.05 | 70.7 | 3.86 | 42.6 | 640 |
+
+The load was ART's column; with tails it is level with ART, or a little ahead. Memory is unchanged (the
+count of sorted entries takes two bytes of the header that `pfx` and `level` gave up).
+
+**Not done.** 100M keys and the string table against ART / HOT / FB+-tree (`bench-ycsb`, `bench-str`) were
+not run again. On 2026-10-19 FB+-tree loaded the URLs at 1.68 Mops (1 thread) and 18.8 (16 threads): the
+URL load is likely still below it.
 
 ## Decisions
 

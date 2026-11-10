@@ -168,6 +168,90 @@ static void test_remove_and_split(void)
     free(m); free(n); free(r); free(e);
 }
 
+/* a leaf's tail (node.h): appends in any order, removals from both parts, settled at random moments */
+static void test_tail(void)
+{
+    for (int round = 0; round < 200; round++) {
+        node_t *n = new_node(0, 0, UINT64_MAX);
+        model_t *m = calloc(1, sizeof *m);
+        int ascending = round % 8 == 0;                         /* keys that arrive in order: no tail */
+        uint64_t next = 10;
+        while (m->n < SP_CAP) {
+            uint64_t key = ascending ? (next += 1 + rnd() % 5) : 2 + rnd() % (round % 2 ? 100000 : 4 * SP_CAP);
+            uint32_t at  = model_lb(m, key);
+            if (at < m->n && m->k[at] == key) continue;
+            CHECK(node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, KK(key), NULL) == n->num, "an absent key is not found");
+            uint64_t val = rnd();
+            node_leaf_append(n, KK(key), val, NULL);
+            model_insert(m, key, val);
+            CHECK(n->sorted <= n->num && (!ascending || n->sorted == n->num), "sorted %u of %u", n->sorted, n->num);
+            for (uint32_t i = 1; i < n->sorted; i++) CHECK(node_heads(n)[i - 1] < node_heads(n)[i], "the sorted entries are in order");
+            if (rnd() % 16 == 0 && m->n > 1) {                  /* remove one, from wherever it is */
+                uint32_t gone = (uint32_t)(rnd() % m->n);
+                uint32_t pos  = node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, KK(m->k[gone]), NULL);
+                CHECK(pos < n->num && node_slots(n, NULL)[pos].val == m->v[gone], "a key of the model is found, with its value");
+                node_remove_at(n, pos, NULL);
+                memmove(m->k + gone, m->k + gone + 1, (m->n - gone - 1) * sizeof(uint64_t));
+                memmove(m->v + gone, m->v + gone + 1, (m->n - gone - 1) * sizeof(uint64_t));
+                m->n--;
+            }
+            if (rnd() % (round % 4 == 1 ? 3 : 40) == 0 || m->n == SP_CAP) {   /* short tails and long ones */
+                node_leaf_settle(n, NULL);
+                CHECK(n->sorted == n->num, "settled");
+                expect_same(n, m, "after settling");
+                check_searches(n, m);
+            }
+        }
+        free(m); free(n);
+    }
+}
+
+/* the same in a leaf of records whose heads mostly tie: the order among equal heads is the records' */
+typedef struct { uint8_t len; uint8_t bytes[15]; } tail_rec_t;
+static sp_key_ref tail_key_of(uint64_t val, void *ctx) { (void)ctx; const tail_rec_t *r = (const tail_rec_t *)(uintptr_t)val; return (sp_key_ref){r->bytes, r->len}; }
+static int tail_rec_cmp(const void *a, const void *b)
+{
+    const tail_rec_t *x = *(tail_rec_t *const *)a, *y = *(tail_rec_t *const *)b;
+    int c = memcmp(x->bytes, y->bytes, x->len < y->len ? x->len : y->len);
+    return c ? c : (int)x->len - (int)y->len;
+}
+static void test_tail_records(void)
+{
+    const sp_kfn_t kf = {tail_key_of, NULL};
+    static tail_rec_t recs[SP_CAP_REC];
+    tail_rec_t *model[SP_CAP_REC];
+    for (int round = 0; round < 200; round++) {
+        node_t *n = aligned_alloc(SP_CACHE_LINE, SP_NODE_SIZE);
+        memset(n, 0, SP_NODE_SIZE);
+        node_init(n, 0, SP_KEY_MIN, SP_KEY_MAX);
+        uint32_t count = 0;
+        while (count < SP_CAP_REC) {
+            tail_rec_t *r = &recs[count];
+            /* a few heads (the first 4 bytes), then bytes that decide; lengths differ, some keys prefixes of others */
+            r->len = (uint8_t)(round % 3 == 0 ? 4 + rnd() % 4 : 5 + rnd() % 10);
+            memset(r->bytes, 0, sizeof r->bytes);
+            for (int i = 0; i < r->len; i++) r->bytes[i] = (uint8_t)(i < 4 ? 'a' + (i == 3 ? rnd() % (round % 5 + 1) : 0) : rnd() % (round % 3 == 0 ? 8 : 3));
+            sp_key_t key = sp_key_from_bytes(r->bytes, r->len);
+            uint32_t pos = node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, key, &kf);
+            if (pos < n->num) continue;                         /* the leaf holds it */
+            node_leaf_append(n, key, (uint64_t)(uintptr_t)r, &kf);
+            model[count++] = r;
+            if (rnd() % (round % 4 == 1 ? 3 : 50) == 0 || count == SP_CAP_REC) {
+                node_leaf_settle(n, &kf);
+                qsort(model, count, sizeof *model, tail_rec_cmp);
+                CHECK(n->sorted == n->num && n->num == count, "settled: %u of %u, %u in the model", n->sorted, n->num, count);
+                for (uint32_t i = 0; i < count; i++) {
+                    sp_key_t k = sp_key_from_bytes(model[i]->bytes, model[i]->len);
+                    CHECK(node_vals(n, &kf)[i].val == (uint64_t)(uintptr_t)model[i], "entry %u is the model's", i);
+                    CHECK(node_hd(n, SP_REC_W, i) == node_hkey(k, 0, SP_REC_W) && ((const uint8_t *)node_tags(n, SP_REC_W))[i] == sp_tag(k), "entry %u: head and tag", i);
+                    CHECK(node_leaf_lower_bound(n, k, &kf) == i && node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, k, &kf) == i, "entry %u is found at its place", i);
+                }
+            }
+        }
+        free(n);
+    }
+}
+
 /* internal-node routing with real child pointers */
 static void test_inner(void)
 {
@@ -191,6 +275,8 @@ int main(void)
     test_layout();
     test_search_and_insert();
     test_remove_and_split();
+    test_tail();
+    test_tail_records();
     test_inner();
     return TEST_DONE();
 }

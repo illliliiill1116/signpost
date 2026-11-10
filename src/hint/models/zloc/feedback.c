@@ -167,7 +167,7 @@ static void outside_lens(hint_zloc_t *z, struct sp *t, zloc_tab_t *top, const hi
 {
     hint_node_t ended;
     int first_side, last_side;
-    if (!count_bad(top, random, 16) || !obs->leaf || !sp_node_read(t, obs->leaf, &ended) || ended.level != 0 || !ended.num)
+    if (!count_bad(top, random, 16) || !obs->leaf || !sp_node_ends(t, obs->leaf, &ended) || ended.level != 0 || !ended.num)
         return;
     zloc_proj_side(zloc_lens(top), ended.first, &first_side);
     zloc_proj_side(zloc_lens(top), ended.last, &last_side);

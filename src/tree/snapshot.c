@@ -29,7 +29,8 @@ static inline void leaf_ends_keys(sp_t *t, const leaf_ends_t *e, sp_key_t *first
     *last  = node_leaf_key(t->kf, e->last_head, e->last_val);
 }
 
-int sp_node_read(sp_t *t, node_t *n, hint_node_t *out)
+/* sp_node_read, and with `ends` sp_node_ends: a leaf's first and last keys too */
+static int node_read(sp_t *t, node_t *n, hint_node_t *out, int ends)
 {
     if (!n) return 0;
     for (int attempt = 0; attempt < SNAP_TRIES; attempt++) {
@@ -41,16 +42,28 @@ int sp_node_read(sp_t *t, node_t *n, hint_node_t *out)
         unsigned level = SP_RD(n->level);
         unsigned owner = SP_RD(n->owner);
         unsigned num   = level == 0 ? node_clamp_num(SP_RD(n->num), t->kf) : node_clamp_inum(SP_RD(n->num));
-        leaf_ends_t ends = leaf_ends_rd(t, n, level == 0 ? num : 0);
+        unsigned sorted = SP_RD(n->sorted);
+        leaf_ends_t leaf_ends = leaf_ends_rd(t, n, ends && level == 0 ? num : 0);
         if (!vl_valid(&n->ctrl, v)) continue;
         if (owner != t->id || level >= SP_MAX_HEIGHT) return 0;   /* also SP_LEVEL_DEAD */
         sp_key_t first = SP_KEY_MIN, last = SP_KEY_MIN;
-        if (num && level == 0) leaf_ends_keys(t, &ends, &first, &last);
+        if (ends && num && level == 0) {
+            if (sorted != num) {                /* a tail (node.h): its ends are its first and last entries once it is settled */
+                if (!vl_upgrade(&n->ctrl, v)) return 0;
+                node_leaf_settle(n, t->kf);
+                vl_unlock(&n->ctrl);
+                continue;
+            }
+            leaf_ends_keys(t, &leaf_ends, &first, &last);
+        }
         *out = (hint_node_t){.lo = lo, .hi = hi, .next = next, .level = level, .num = num, .first = first, .last = last};
         return 1;
     }
     return 0;
 }
+
+int sp_node_read(sp_t *t, node_t *n, hint_node_t *out) { return node_read(t, n, out, 0); }
+int sp_node_ends(sp_t *t, node_t *n, hint_node_t *out) { return node_read(t, n, out, 1); }
 
 size_t sp_node_kids(sp_t *t, node_t *n, hint_fence_t *out, size_t cap, hint_node_t *self)
 {

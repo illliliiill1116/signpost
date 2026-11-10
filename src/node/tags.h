@@ -81,6 +81,32 @@ static inline void node_tags_remove(node_t *n, unsigned width, uint32_t pos, uin
         SP_WR(words[i], SP_RD(words[i]) >> 8 | (i < last ? SP_RD(words[i + 1]) << 56 : 0));
 }
 
+/* tag count - 1 takes the place of tag pos, and its own place is cleared (one or two words, each stored once) */
+static inline void node_tags_move_last(node_t *n, unsigned width, uint32_t pos, uint32_t count)
+{
+    uint64_t *words = node_tags(n, width);
+    uint32_t  last  = count - 1;
+    uint64_t  tag   = (SP_RD(words[last / 8]) >> (8 * (last % 8))) & 0xFF;
+    uint64_t  word  = SP_RD(words[last / 8]) & ~((uint64_t)0xFF << (8 * (last % 8)));
+    if (pos / 8 != last / 8) {
+        SP_WR(words[last / 8], word);
+        word = SP_RD(words[pos / 8]);
+    }
+    if (pos != last) word = (word & ~((uint64_t)0xFF << (8 * (pos % 8)))) | tag << (8 * (pos % 8));
+    SP_WR(words[pos / 8], word);
+}
+
+/* the tags of a leaf become tags[0, count): whole words, the last one filled with zeros */
+static inline void node_tags_set(node_t *n, unsigned width, const uint8_t *tags, uint32_t count)
+{
+    uint64_t *words = node_tags(n, width);
+    for (uint32_t w = 0; w * 8 < count; w++) {
+        uint64_t word = 0;
+        for (uint32_t b = 0; b < 8 && w * 8 + b < count; b++) word |= (uint64_t)tags[w * 8 + b] << (8 * b);
+        SP_WR(words[w], word);
+    }
+}
+
 /* tags [from, from + count) of src become tags [0, count) of dst: whole words, each one or two words of src shifted */
 static inline void node_tags_copy(node_t *dst, const node_t *src, unsigned width, uint32_t from, uint32_t count)
 {

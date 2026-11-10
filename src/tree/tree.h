@@ -24,7 +24,12 @@
  *    validation (descend), read a leaf optimistically, and validate it.
  *  - A put first tries the FAST PATH: upgrade the leaf's lock with the version
  *    the descent read (one CAS; if anything changed, the CAS fails and we
- *    retry) and insert in place. No search is repeated under the lock.
+ *    retry) and write its entry after the leaf's last (node.h, a leaf's tail).
+ *    No search is repeated under the lock, and none is made for the key's place.
+ *  - Whoever needs a leaf's keys in order settles it first (node_leaf_settle),
+ *    under its lock: a split, a move to a neighbour, and a scan. A scan is a
+ *    reader in every other way; it takes that one lock by upgrading the version
+ *    it read the leaf under, so it never waits while holding a lock either.
  *  - If the leaf is full, the SPLIT PATH decides, from the versions already
  *    read, exactly which nodes the split will touch: levels 0..W-1 split and
  *    level W (the lowest ancestor with room) absorbs the last separator. It

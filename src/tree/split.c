@@ -114,6 +114,7 @@ int put_split(sp_t *t, sp_key_t key, uint64_t val, node_t **path, uint64_t *vers
     slot_t   sep_slot = {.val = val};
     for (unsigned level = 0; level < room_level; level++) {
         node_t  *n = path[level], *sibling = pool_take(pool);
+        if (level == 0) node_leaf_settle(n, t->kf);       /* the halves are of its keys in order */
         uint32_t at = node_lower_bound(t, n, sep), mid = split_point(n, at);
         split_into(t, n, sibling, mid);
         if (sp_key_lt(sep, sibling->lo)) node_insert_at(n, at, sep, sep_slot, t->kf);   /* (at <= mid: the left part is n's first mid) */

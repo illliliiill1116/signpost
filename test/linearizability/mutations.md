@@ -10,9 +10,9 @@ That runs every mutation on the release build, three seeds each, in about 45 min
 
 Every mutation is an exact text replacement in `src/`. If its text is no longer in the source, the tool says so, and the mutation needs updating. The **controls** are changes that are harmless by design. They must survive; a suite that fails one raises false alarms.
 
-## Results (2026-10-20, Ryzen 7 9800X3D, WSL2)
+## Results (2026-10-20, updated 2026-11-10 for leaf tails; Ryzen 7 9800X3D, WSL2)
 
-"First suite" is the suite as of e9b6478: no schedule noise, every tree filled before recording, scans observing only the current round's keys. "Now" is the suite as it is.
+"First suite" is the suite as of e9b6478: no schedule noise, every tree filled before recording, scans observing only the current round's keys. "Now" is the suite as it is. Rows marked *(tails)* came with a leaf's tail (src/node/settle.h: inserts appended, leaves settled when their order is needed); they have no first-suite result.
 
 | mutation | the bug | first suite | now | caught by |
 |---|---|---|---|---|
@@ -32,6 +32,11 @@ Every mutation is an exact text replacement in `src/`. If its text is no longer 
 | `record-freed-now` | `sp_retire` frees without a grace period | caught | caught | checker (a poisoned record) |
 | `ebr-enter-unfenced` | `ebr_enter`: release store and acquire load instead of seq_cst (x86: no `mfence`) | survived | survived | GenMC (test/model-checking) |
 | `scan-no-validate` | scan: a leaf's copy used without validating it | caught | caught | scan order |
+| `scan-settle-reload` *(tails)* | scan: after settling a leaf, its version is loaded afresh instead of taken from its own unlock | | caught | scan order, noise build, empty start; five seeds (three missed it) |
+| `scan-settle-quiet` *(tails)* | scan: settling a leaf does not bump its version | | caught | scan order |
+| `append-sorted-always` *(tails)* | append: an entry after the last counts as in order whatever its key | | caught | hang |
+| `settle-no-ties` *(tails)* | settle: entries whose heads are equal are not put in order by their records | | caught | hang, string keys |
+| `split-no-settle` *(tails)* | split: a leaf splits without settling its tail first | | caught | hang |
 | `unlink-no-widen` | unlink: the left leaf's range widens but its heads keep their prefix | caught | caught | hang |
 | `shift-no-widen` | shift: the moved heads keep the giving leaf's prefix | caught | caught | hang |
 | `fast-get-no-cover` | fast get: a key not found where the heads tie with the fences is taken as absent | caught | caught | checker |
@@ -44,10 +49,13 @@ Every mutation is an exact text replacement in `src/`. If its text is no longer 
 | `value-store-relaxed` | insert: the value stored relaxed | survived | survived | harmless under C11 (GenMC); tsan reports it |
 | `control-no-on-shift` | CONTROL: the model is not told of a shift left | survived | survived | (must survive) |
 | `control-scan-chain-check` | CONTROL: scan does not check that the next leaf starts where the last ended | survived | survived | (must survive) |
-| `control-put-revalidate` | CONTROL: put does not validate before upgrading | survived | survived | (must survive) |
+| `control-put-full-unvalidated` | CONTROL: a full leaf is reported full without validating (replaces `control-put-revalidate`: put no longer validates before upgrading) | survived | survived | (must survive) |
+| `control-settle-one-at-a-time` *(tails)* | CONTROL: every tail is settled an entry at a time, never merged | | survived | (must survive) |
 | `control-split-no-heads` | CONTROL: a split does not take new heads at the halves' longer prefixes | survived | survived | (must survive) |
 
-**15 of 26 caught at first, 22 of 26 now; no control failed.**
+**15 of 26 caught at first, 22 of 26 by 2026-10-20; with leaf tails, 27 of 31 (five new; counting the reruns below); no control failed.**
+
+`step-right-no-check` survived one run of three seeds on the tree with leaf tails, and one of five seeds. Run again with five seeds, it was caught twice in three runs (main: three in three), each time on the noise build only: its window is one of the narrow ones, on either tree.
 
 The eight mutations from `unlink-no-widen` through `heads-retaken-off-by-one` target how keys that tie are handled. In their rows, "first suite" means the suite just before hard keys were added.
 
@@ -68,6 +76,11 @@ Which run catches a mutation varies between runs, because scheduling is random. 
 **Two mutations make the tree loop forever.**
 - In `land-no-lo-check` and `fast-path-no-fences`, a landing that does not check the key against a node's fences can walk the wrong way indefinitely.
 - The recorder's time limit (`--time-limit-s`) turns this into a failure, instead of a run that never ends.
+
+**A scan that writes needs its own version.**
+- A scan settles a leaf whose tail is not in order yet: it locks the leaf with the version it read, sorts, and unlocks.
+- The first version then loaded the leaf's version afresh to read on. A writer could take the leaf in between, split it, and leave it no longer covering the scan's key; the fresh version validated, and the scan returned keys below where it started.
+- `make linearizability` caught it at the fourth seed of the 16-thread runs. The scan now reads on under the version its own unlock made (`vl_unlocked`), which is still the leaf it reached; `scan-settle-reload` plants the bug back.
 
 **One check is redundant: `control-scan-chain-check`.**
 - The scan checks that each next leaf starts where the last one ended. That can never fail.

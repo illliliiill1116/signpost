@@ -44,13 +44,13 @@ void zloc_lens_probe(struct sp *t, zloc_lens_t *lens)
     hint_node_t first_leaf, last_leaf;
     node_t *n = sp_node_cover(t, SP_KEY_MIN, 0);
     for (unsigned hops = 0;; hops++, n = first_leaf.next) { /* the first leaf that holds keys */
-        if (hops == 64 || !n || !sp_node_read(t, n, &first_leaf) || first_leaf.level) return;
+        if (hops == 64 || !n || !sp_node_ends(t, n, &first_leaf) || first_leaf.level) return;
         if (first_leaf.num) break;
     }
     uint8_t lo_bytes[SP_KEY_MAX_LEN], hi_bytes[SP_KEY_MAX_LEN];
     memset(hi_bytes, 0xFF, sizeof hi_bytes);
     n = sp_node_cover(t, sp_key_from_bytes(hi_bytes, SP_KEY_MAX_LEN), 0);   /* the last leaf: it covers the largest possible key */
-    if (!n || !sp_node_read(t, n, &last_leaf) || last_leaf.level || !last_leaf.num) return;
+    if (!n || !sp_node_ends(t, n, &last_leaf) || last_leaf.level || !last_leaf.num) return;
     size_t lo_len = sp_key_bytes(first_leaf.first, 0, lo_bytes, sizeof lo_bytes);
     size_t hi_len = sp_key_bytes(last_leaf.last, 0, hi_bytes, sizeof hi_bytes);
     size_t common = 0;

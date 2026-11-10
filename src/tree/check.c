@@ -71,6 +71,7 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
                 sp_key_t prev = SP_KEY_MIN;
                 unsigned share = t->kf ? (unsigned)sp_key_cpl(n->lo, n->hi) : 0;
                 if (n->pfx > share) FAIL("leaf: prefix length %u, its fences share only %u bytes", n->pfx, share);
+                if (n->sorted > n->num) FAIL("leaf: %u sorted entries of %u", n->sorted, n->num);
                 for (uint32_t i = 0; i < n->num; i++) {
                     unsigned w  = SP_LW(t->kf);
                     uint64_t hd = node_hd(n, w, i);
@@ -80,7 +81,7 @@ int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen)
                     if (!sp_key_valid(k))     FAIL("leaf: invalid key stored");
                     if (!sp_key_le(n->lo, k) || !sp_key_lt(k, n->hi))
                         FAIL("leaf: key %llu outside [%llu,%llu)", K(k), K(n->lo), K(n->hi));
-                    if (i && !sp_key_lt(prev, k)) FAIL("leaf: keys not strictly ascending at %u", i);
+                    if (i && i < n->sorted && !sp_key_lt(prev, k)) FAIL("leaf: keys not strictly ascending at %u", i);
                     if (((const uint8_t *)node_tags(n, SP_LW(t->kf)))[i] != sp_tag(k)) FAIL("leaf: tag of key %llu is stale", K(k));
                     prev = k;
                 }

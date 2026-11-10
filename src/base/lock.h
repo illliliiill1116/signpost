@@ -168,6 +168,9 @@ static inline void vl_unlock(vlock_t *l)
     __atomic_store_n(l, v + 1, __ATOMIC_RELEASE);
 }
 
+/* the word vl_unlock leaves after vl_upgrade(l, v): for a writer that reads on as a reader of what it wrote */
+static inline uint64_t vl_unlocked(uint64_t v) { return (v | VL_WRITER) + 1; }
+
 /*
  * Give the lock back WITHOUT bumping the version, restoring `v` (the value
  * vl_upgrade was given). Only legal if the node was not modified: readers that

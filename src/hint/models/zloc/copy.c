@@ -26,7 +26,7 @@ static int holds_keys(struct sp *t, const zloc_tab_t *top, uint64_t entry, uint6
     if (hent_is_sub(entry)) return 1;
     node_t *named[2] = {node_from_index(hent_leaf(entry)), node_from_index(hent_next(entry))};
     for (int i = 0; i < 2; i++)
-        if (named[i] && sp_node_read(t, named[i], &leaf) && leaf.level == 0 && leaf.num &&
+        if (named[i] && sp_node_ends(t, named[i], &leaf) && leaf.level == 0 && leaf.num &&
             zloc_proj(top, leaf.lo) < end &&                           /* it overlaps the bucket ... */
             (!leaf.next || zloc_proj(top, leaf.hi) > start) &&
             zloc_proj(top, leaf.last) >= start)                        /* ... and keys of the bucket are in it */

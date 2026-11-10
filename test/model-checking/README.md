@@ -10,7 +10,7 @@ The models compile the real headers and sources of `src/`. Only what a model can
 |---|---|---|
 | `version_lock.c` | a reader whose `vl_valid` succeeds saw no write half done; two writers and a quiet update race it | `src/base/lock.h` |
 | `key_publication.c` | a key copy published into a node: a reader that compares the bytes behind a new separator pointer, with no validation in between (as `node_route_tie_` may), sees them written | `src/base/key.h` (`sp_key_wr`, `sp_key_rd`), `src/tree/keys.h` (`key_own`) |
-| `record_publication.c` | a value whose record its reader dereferences: after an insert, and after a quiet update that gives the version back unchanged | `src/node/mutate.h` (`node_insert_at`), `src/base/lock.h`; put.c's quiet update mirrored |
+| `record_publication.c` | a value whose record its reader dereferences: after an insert, and after a quiet update that gives the version back unchanged | `src/node/settle.h` (`node_leaf_append`), `src/base/lock.h`; put.c's quiet update mirrored |
 | `epoch_reclamation.c` | nothing is freed while an operation that may read it runs: a reader inside `ebr_enter` / `ebr_exit`, a writer that retires and then reclaims | `src/mem/ebr.c` (compiled in), `src/mem/mem.h` (`ebr_enter`) |
 
 ## Memory models
@@ -38,7 +38,7 @@ A model that passes on broken code checks nothing. So `check.py` also runs each 
 | `key-store-relaxed`: `sp_key_wr`'s pointer word relaxed | caught | caught | caught |
 | `ebr-enter-unfenced`: `ebr_enter`'s seq_cst store and load as release and acquire | caught | caught | caught |
 | `free-an-epoch-early`: reclaim after one epoch, not two (a logic error) | caught | caught | caught |
-| `harmless-insert-value-relaxed`: `node_insert_at` stores the value relaxed | passes | passes | passes |
+| `harmless-insert-value-relaxed`: `node_leaf_append` stores the value relaxed | passes | passes | passes |
 | `harmless-quiet-update-relaxed`: a quiet update stores the value relaxed | caught | passes | passes |
 
 What this shows:

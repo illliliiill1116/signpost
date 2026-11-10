@@ -20,7 +20,7 @@ Each directory depends only on the ones above it in this list.
 | `include/` | the public API, `signpost.h` | |
 | `eval/` | hint evaluation: scenarios, scoring standard, regression baseline (`make eval`) | all of the above |
 | `test/` | one program per layer (`t_*.c`), auto-discovered | |
-| `test/model-checking/` | the lock-free protocols under GenMC: every execution the C11 and weak hardware models allow (`make model-check`, needs Docker) | lock.h, key.h, mutate.h, ebr.c |
+| `test/model-checking/` | the lock-free protocols under GenMC: every execution the C11 and weak hardware models allow (`make model-check`, needs Docker) | lock.h, key.h, settle.h, ebr.c |
 | `test/linearizability/` | concurrent histories checked for linearizability with Porcupine (`make linearizability`, needs Go) | the public API |
 
 ## Adding a hint model
@@ -30,7 +30,7 @@ Each directory depends only on the ones above it in this list.
    (contract: [src/hint/hint.h](src/hint/hint.h)). A model that is larger than one
    file gets its own directory, `src/hint/models/<name>/`, with `<name>.h` as the entry.
    A model talks to the tree only through that interface and the services in
-   [src/hint/types.h](src/hint/types.h) (`sp_node_read`, `sp_node_kids`, `sp_node_cover`; events
+   [src/hint/types.h](src/hint/types.h) (`sp_node_read`, `sp_node_ends`, `sp_node_kids`, `sp_node_cover`; events
    carry their fences as values): no tree headers, no `struct sp`, no node fields. If a model needs
    something else from the tree, add a service there. `make lint-hint` (part of `make quick`) checks it.
 2. Add `SP_HINT_<NAME>` to [src/base/config.h](src/base/config.h) and one `#elif` to `hint.h`.

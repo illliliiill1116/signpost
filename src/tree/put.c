@@ -7,36 +7,22 @@ enum { LEAF_FULL = -2 };
 
 /*
  * Write key into leaf, read under v, if that needs no split: 1 inserted, 0 updated (*old: the value it
- * replaced), LEAF_RETRY, or LEAF_FULL. With 8-byte keys the search is optimistic and the lock is taken
- * with the version it ran under. With keys in records an update is found optimistically too, as by a get
- * (records are read after validating), then locked with that version, which makes it exact; holding the
- * lock over a record miss is what serializes updates of a hot leaf. An insert there searches again under
- * the lock: telling two equal heads apart reads records, which is safe only on a node known to be current.
+ * replaced), LEAF_RETRY, or LEAF_FULL. The key is looked for optimistically, as by a get (in a tree with
+ * key_of, records are read after validating), and the lock is taken with the version the search ran
+ * under, which makes what it found exact: the key's entry, or that the leaf does not hold it. An insert
+ * then goes after the leaf's last entry (node.h, a leaf's tail): no place is looked for, nothing moves,
+ * and no other record is read under the lock.
  */
 static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, node_t *leaf, uint64_t v, sp_key_t key, uint64_t val, uint64_t *old)
 {
     uint32_t num = node_clamp_num(SP_RD(leaf->num), kf);
-    uint32_t pos = node_leaf_find_opt(leaf, v, num, key, kf);     /* an update needs no more */
+    uint32_t pos = node_leaf_find_opt(leaf, v, num, key, kf);
     if (pos == SP_RESTART) return LEAF_RETRY;
     int found = pos < num;
-    if (!kf) {
-        if (!found) pos = node_leaf_lower_bound_opt(leaf, v, num, key, NULL);   /* an insert, its position */
-        if (!vl_valid(&leaf->ctrl, v)) return LEAF_RETRY;
-        if (!found && num >= SP_CAP) return LEAF_FULL;
-    }
+    if (!found && num >= node_leaf_cap(kf)) return vl_valid(&leaf->ctrl, v) ? LEAF_FULL : LEAF_RETRY;
     if (!vl_upgrade(&leaf->ctrl, v)) {
         vl_wait(&leaf->ctrl);
         return LEAF_RETRY;
-    }
-    /* locked with the version the search ran under: what it found is exact */
-    if (kf && !found) {                                     /* an insert in a leaf of records: search again */
-        num   = leaf->num;
-        pos   = node_leaf_lower_bound(leaf, key, kf);
-        found = pos < num && node_leaf_holds(leaf, pos, key, kf);
-        if (!found && num >= SP_CAP_REC) {
-            vl_abort(&leaf->ctrl, v);
-            return LEAF_FULL;
-        }
     }
     SP_ASSERT(node_covers(leaf, key));
     if (found) {
@@ -49,12 +35,13 @@ static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, no
         vl_abort(&leaf->ctrl, v);
         return 0;
     }
-    node_insert_at(leaf, pos, key, (slot_t){.val = val}, kf);
+    node_leaf_append(leaf, key, val, kf);
     vl_unlock(&leaf->ctrl);
     return 1;
 }
 
-static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, node_t *cand, uint64_t val, uint64_t *old)
+/* full: the fast path landed on cand, the key's leaf, and found no room in it (the landing is not made again) */
+static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, node_t *cand, int full, uint64_t val, uint64_t *old)
 {
     node_t  *path[SP_MAX_HEIGHT];
     uint64_t versions[SP_MAX_HEIGHT];
@@ -62,9 +49,9 @@ static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, node_t *can
     pool.count = pool.used = 0;
 
     /* through the hint: everything an in-leaf write needs is the leaf itself */
-    hint_obs_t obs;
+    hint_obs_t obs = obs_new(cand, SP_OBS_HIT);
     uint64_t   v = 0;
-    node_t    *leaf = land_given(t, key, cand, &v, &obs);
+    node_t    *leaf = full ? NULL : land_given(t, key, cand, &v, &obs);
     int        r;
     if (leaf) {
         r = leaf_put(t->kf, leaf, v, key, val, old);
@@ -97,10 +84,9 @@ static __attribute__((noinline)) int put_impl(sp_t *t, sp_key_t key, node_t *can
 }
 
 /*
- * As get_fast: the model names the leaf and the write fits in it. Anything else (no candidate, a
- * changed leaf, a full one): SLOW_PATH, and put_impl does it all again from the same candidate (a split
- * lands twice; one in ~SP_CAP/2 inserts). put_impl's frame (descent stacks, node pool) stays out of the
- * common case.
+ * As get_fast: the model names the leaf and the write fits in it. A full leaf: LEAF_FULL, and put_impl
+ * goes on from there. Anything else (no candidate, a changed leaf): SLOW_PATH, and put_impl does it all
+ * again from the same candidate. put_impl's frame (descent stacks, node pool) stays out of the common case.
  */
 static inline __attribute__((always_inline)) int put_fast(sp_t *t, const sp_kfn_t *kf, sp_key_t key, node_t *cand, uint64_t val, uint64_t *old)
 {
@@ -108,7 +94,7 @@ static inline __attribute__((always_inline)) int put_fast(sp_t *t, const sp_kfn_
     node_t  *n = land_leaf(t, key, cand, &v, 0);
     if (!n) return SLOW_PATH;
     int r = leaf_put(kf, n, v, key, val, old);
-    if (r < 0) return SLOW_PATH;
+    if (r < 0) return r == LEAF_FULL ? LEAF_FULL : SLOW_PATH;
     land_leaf_done(t, SP_OP_PUT, key, n);
     return r;
 }
@@ -119,7 +105,7 @@ int sp_put_key(sp_t *t, sp_key_t key, uint64_t val, uint64_t *old)
     ebr_enter();
     node_t *cand = land_ask(t, key);
     int     r    = !t->kf ? put_fast(t, NULL, key, cand, val, old) : put_fast(t, t->kf, key, cand, val, old);   /* 8-byte keys: a copy without key_of */
-    if (r == SLOW_PATH) r = put_impl(t, key, cand, val, old);
+    if (r < 0) r = put_impl(t, key, cand, r == LEAF_FULL, val, old);
     ebr_exit();
     return r;
 }

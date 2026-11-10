@@ -24,14 +24,15 @@ enum { SHIFT_ROOM = 8 };
  * tree with key_of, nb's range grows up to the new boundary sep, so its prefix may have to shrink
  * (node.h); the moved heads, which start at leaf's prefix, are taken back to nb's from leaf's lower fence.
  * leaf's range only shrinks: it keeps its prefix. No record is read. Before the fences move: the heads
- * are widened from them.
+ * are widened from them. leaf is settled; nb keeps its tail (node.h), which the entries moved up to a left
+ * neighbour join.
  */
 static void shift_entries(sp_t *t, node_t *leaf, node_t *nb, int right, uint32_t first, uint32_t moved, sp_key_t sep)
 {
     const unsigned width = SP_LW(t->kf);
     uint64_t heads[SP_CAP_MAX], vals[SP_CAP_MAX];
     uint8_t  tags[SP_CAP_MAX];
-    uint32_t nb_num   = nb->num;
+    uint32_t nb_num   = nb->num, nb_sorted = nb->sorted;
     uint32_t at_moved = right ? 0 : nb_num, at_nb = right ? moved : 0;   /* where each part goes in the arrays */
     if (t->kf) {
         unsigned common = (unsigned)sp_key_cpl(right ? sep : nb->lo, right ? nb->hi : sep);
@@ -45,13 +46,15 @@ static void shift_entries(sp_t *t, node_t *leaf, node_t *nb, int right, uint32_t
         for (uint32_t i = 0; i < moved; i++)
             heads[at_moved + i] = node_head_widen_(heads[at_moved + i], width, shared, leaf->pfx - nb->pfx);
     }
-    node_leaf_set(nb, width, heads, vals, tags, nb_num + moved);
+    /* nb's sorted entries: the moved ones before them; or after them, unless nb's tail lies between */
+    node_leaf_set(nb, width, heads, vals, tags, nb_num + moved, right || nb_sorted == nb_num ? nb_sorted + moved : nb_sorted);
     if (right) {
-        SP_WR(leaf->num, first);                        /* leaf keeps [0, first) */
+        SP_WR(leaf->sorted, first);                     /* leaf keeps [0, first) */
+        SP_WR(leaf->num, first);
     } else {                                            /* leaf keeps [moved, num): to the front */
         uint32_t kept = leaf->num - moved;
         node_leaf_take(leaf, width, moved, kept, heads, vals, tags);
-        node_leaf_set(leaf, width, heads, vals, tags, kept);
+        node_leaf_set(leaf, width, heads, vals, tags, kept, kept);
     }
 }
 
@@ -98,6 +101,7 @@ int leaf_shift(sp_t *t, node_t **path, uint64_t *versions)
         if (!lock_nodes(locks, seen, 3)) return -1;
         /* all three as read: nb is still leaf's neighbour under parent */
         SP_ASSERT(right ? leaf->next == nb : nb->next == leaf);
+        node_leaf_settle(leaf, t->kf);                      /* its first or last entries move: in key order */
         uint32_t moved    = (cap - nb->num) / 2;
         uint32_t first    = right ? leaf->num - moved : 0;  /* leaf's entries [first, first + moved) go to nb */
         uint32_t sep_slot = right ? pos + 1 : pos;          /* the parent's separator that moves */

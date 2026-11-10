@@ -5,7 +5,7 @@
  * value.
  *
  *   inserter   write a record, lock the leaf with the version it read, insert the value
- *              (node_insert_at, src/node/mutate.h), unlock.
+ *              (node_leaf_append, src/node/settle.h, as put.c does), unlock.
  *   updater    write a record, lock, replace the value, and give the version back as it was: a quiet
  *              update, as put.c's leaf_put makes it (its two lines are mirrored here: leaf_put is static
  *              there). Readers of the leaf are not sent back, so they may read the new value under the
@@ -36,7 +36,7 @@ static void *inserter(void *argument)
     uint64_t value = make_record(1);
     uint64_t v     = vl_load(&leaf->ctrl);
     if (!vl_upgrade(&leaf->ctrl, v)) return NULL;
-    if (leaf->num == 0) node_insert_at(leaf, 0, sp_key_from_u64(5), (slot_t){.val = value}, NULL);
+    if (leaf->num == 0) node_leaf_append(leaf, sp_key_from_u64(5), value, NULL);
     vl_unlock(&leaf->ctrl);
     return NULL;
 }

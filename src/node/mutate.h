@@ -56,43 +56,69 @@ static inline void node_shift_left(node_t *n, unsigned width, uint32_t pos, uint
     }
 }
 
+/* leaf: the entry (head, val, tag) at `pos`, a place among its sorted entries; those from pos on move right */
+static inline void node_leaf_open_(node_t *n, unsigned width, uint32_t pos, uint64_t head, uint64_t val, uint8_t tag)
+{
+    SP_ASSERT(pos <= n->sorted);
+    node_shift_right(n, width, pos, n->num);
+    node_tags_insert(n, width, pos, n->num, tag);
+    node_hd_set(n, width, pos, head);
+    SP_WR_REL(node_vals_w(n, width)[pos].val, val);      /* release: its record visible to readers (the lock's fences give that too, but tsan drops them) */
+    SP_WR(n->sorted, n->sorted + 1);
+    SP_WR(n->num, n->num + 1);
+}
+
 /*
- * Insert (key, s) at `pos`, shifting the tail right. The node must not be full. A leaf keeps the key's
- * head and tag (the whole key is the record's); an internal node keeps the key itself, which must be
- * owned (tree/keys.h): the node takes it.
+ * Insert (key, s) at `pos`, shifting the entries from there on right. The node must not be full. A leaf
+ * keeps the key's head and tag (the whole key is the record's), and pos is the key's place among its
+ * sorted entries (node_leaf_lower_bound; an insert that does not want the place: node_leaf_append,
+ * settle.h); an internal node keeps the key itself, which must be owned (tree/keys.h): the node takes it.
  */
 static inline void node_insert_at(node_t *n, uint32_t pos, sp_key_t key, slot_t s, const sp_kfn_t *kf)
 {
     const unsigned width = SP_LW(kf);
     SP_ASSERT(n->num < node_cap(n, kf) && pos <= n->num);
     if (node_is_leaf(n)) {
-        node_shift_right(n, width, pos, n->num);
-        node_tags_insert(n, width, pos, n->num, sp_tag(key));
-        node_hd_set(n, width, pos, node_hkey(key, kf ? n->pfx : 0, width));
-    } else {
-        node_shift_right(n, width, pos, n->num);
-        sp_key_wr(node_ikeys(n)[pos], key);
-        SP_WR(node_iheads(n)[pos], sp_key_head(key, n->pfx));
+        node_leaf_open_(n, width, pos, node_hkey(key, kf ? n->pfx : 0, width), s.val, sp_tag(key));
+        return;
     }
-    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: its record visible to readers (the lock's fences give that too, but tsan drops them) */
+    node_shift_right(n, width, pos, n->num);
+    sp_key_wr(node_ikeys(n)[pos], key);
+    SP_WR(node_iheads(n)[pos], sp_key_head(key, n->pfx));
+    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);
     SP_WR(n->num, n->num + 1);
 }
 
-/* remove the entry at `pos`, shifting the tail left (an internal key's copy is the caller's to retire first) */
+/*
+ * Remove the entry at `pos`, shifting those after it left (an internal key's copy is the caller's to retire
+ * first). An entry of a leaf's tail, which is in no order, is replaced by the leaf's last one instead:
+ * nothing else moves.
+ */
 static inline void node_remove_at(node_t *n, uint32_t pos, const sp_kfn_t *kf)
 {
     const unsigned width = SP_LW(kf);
     SP_ASSERT(pos < n->num);
+    if (node_is_leaf(n) && pos >= n->sorted) {
+        uint32_t last = n->num - 1;
+        if (pos != last) {
+            node_hd_set(n, width, pos, node_hd(n, width, last));
+            SP_WR_REL(node_vals_w(n, width)[pos].val, node_vals_w(n, width)[last].val);   /* release: as node_insert_at */
+        }
+        node_tags_move_last(n, width, pos, n->num);
+        SP_WR(n->num, last);
+        return;
+    }
     node_shift_left(n, width, pos, n->num);
     if (node_is_leaf(n)) {
         node_tags_remove(n, width, pos, n->num);
+        SP_WR(n->sorted, n->sorted - 1);
     }
     SP_WR(n->num, n->num - 1);
 }
 
 /*
  * Move entries [from, num) of src into the empty, private node dst on the same level (the data half of a
- * split). dst is unpublished (but see node_init), filled word by word; src only shrinks, which readers see
+ * split; a leaf has been settled). dst is unpublished (but see node_init), filled word by word; src only shrinks, which readers see
  * through num. Internal keys move with their copies (no new owner, no copy) and their heads, taken at
  * src's pfx (the caller sets the halves' prefixes: node_inner_heads_at).
  */
@@ -100,6 +126,7 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
 {
     const unsigned width = SP_LW(kf);
     SP_ASSERT(dst->num == 0 && from <= src->num && dst->level == src->level);
+    SP_ASSERT(!node_is_leaf(src) || src->sorted == src->num);
     uint32_t count = src->num - from;
     slot_t  *src_slots = node_slots_w(src, width), *dst_slots = node_slots_w(dst, width);
     if (node_is_leaf(src)) {
@@ -111,6 +138,8 @@ static inline void node_move_tail(node_t *src, node_t *dst, uint32_t from, const
             }
         });
         node_tags_copy(dst, src, width, from, count);
+        SP_WR(dst->sorted, count);
+        SP_WR(src->sorted, from);
     } else {
         sp_key_t *src_seps = node_ikeys(src), *dst_seps = node_ikeys(dst);
         uint64_t *src_heads = node_iheads(src), *dst_heads = node_iheads(dst);
@@ -130,7 +159,7 @@ static inline void node_inner_heads_at(node_t *n, unsigned p)
 {
     const sp_key_t *seps  = node_ikeys(n);
     uint64_t       *heads = node_iheads(n);
-    SP_WR(n->pfx, (uint16_t)p);
+    SP_WR(n->pfx, (uint8_t)p);
     for (uint32_t i = 0; i < n->num; i++) SP_WR(heads[i], sp_key_head(seps[i], p));
 }
 
@@ -147,22 +176,19 @@ static inline void node_leaf_take(node_t *n, unsigned width, uint32_t from, uint
 }
 
 /*
- * Leaf, locked: it holds exactly these num entries from now on, written over the old ones (the tags a
- * whole word at a time, as every tag update is). Readers that see it half written fail validation.
+ * Leaf, locked: it holds exactly these num entries from now on, the first `sorted` of them in key order,
+ * written over the old ones (the tags a whole word at a time, as every tag update is). Readers that see
+ * it half written fail validation.
  */
-static inline void node_leaf_set(node_t *n, unsigned width, const uint64_t *heads, const uint64_t *vals, const uint8_t *tags, uint32_t num)
+static inline void node_leaf_set(node_t *n, unsigned width, const uint64_t *heads, const uint64_t *vals, const uint8_t *tags, uint32_t num, uint32_t sorted)
 {
-    slot_t   *slots = node_vals_w(n, width);
-    uint64_t *words = node_tags(n, width);
+    slot_t *slots = node_vals_w(n, width);
     for (uint32_t i = 0; i < num; i++) {
         node_hd_set(n, width, i, heads[i]);
         SP_WR_REL(slots[i].val, vals[i]);                   /* release: as node_insert_at */
     }
-    for (uint32_t w = 0; w * 8 < num; w++) {
-        uint64_t word = 0;
-        for (uint32_t b = 0; b < 8 && w * 8 + b < num; b++) word |= (uint64_t)tags[w * 8 + b] << (8 * b);
-        SP_WR(words[w], word);
-    }
+    node_tags_set(n, width, tags, num);
+    SP_WR(n->sorted, sorted);
     SP_WR(n->num, num);
 }
 
@@ -175,24 +201,26 @@ static inline void node_leaf_set(node_t *n, unsigned width, const uint64_t *head
  * meet some) cost an insert a record read now and then, so they are not worth it, where heads that are
  * mostly equal send every insert's search to the records. Heads that still differ are left alone, however
  * much more the fences share; and every new set of heads raises pfx, so a leaf and the leaves split from
- * it take theirs at most a key length's times. Leaf, locked or private; no record is read.
+ * it take theirs at most a key length's times. Leaf, locked or private; no record is read. Neighbours:
+ * among its sorted entries (a split or a move has just settled it).
  */
 static inline int node_leaf_wants_heads(node_t *n, unsigned common)
 {
     const unsigned width = SP_REC_W;
     if (common <= n->pfx) return 0;
     uint32_t equal = 0;
-    for (uint32_t i = 1; i < n->num; i++) equal += node_hd(n, width, i) == node_hd(n, width, i - 1);
-    return equal * 8 > n->num;
+    for (uint32_t i = 1; i < n->sorted; i++) equal += node_hd(n, width, i) == node_hd(n, width, i - 1);
+    return equal * 8 > n->sorted;
 }
 
-/* leaf of a tree with key_of, locked or private: its prefix length becomes p (larger), heads taken from the records */
+/* leaf of a tree with key_of, locked or private: its prefix length becomes p (larger), heads taken from the records
+   (every entry stays where it is: keys in order have their heads in order wherever those start) */
 static inline void node_leaf_heads_at(node_t *n, const sp_kfn_t *kf, unsigned p)
 {
     const unsigned width = SP_REC_W;
     const slot_t  *vals  = node_vals(n, kf);
     for (uint32_t i = 0; i < n->num; i++) node_hd_set(n, width, i, node_hkey(node_record_key_(kf, vals[i].val), p, width));
-    SP_WR(n->pfx, (uint16_t)p);
+    SP_WR(n->pfx, (uint8_t)p);
 }
 
 /* leaf of a tree with key_of, locked or private, whose range has just narrowed: new heads if it wants them */
@@ -230,7 +258,7 @@ static inline void node_leaf_heads_widen(node_t *n, unsigned p)
     unsigned       dropped = n->pfx - p;                    /* prefix bytes that come back into the heads */
     uint64_t       shared  = sp_key_head(n->lo, p);         /* the lower fence's bytes from p on, at the top of a word */
     for (uint32_t i = 0; i < n->num; i++) node_hd_set(n, width, i, node_head_widen_(node_hd(n, width, i), width, shared, dropped));
-    SP_WR(n->pfx, (uint16_t)p);
+    SP_WR(n->pfx, (uint8_t)p);
 }
 
 

@@ -63,6 +63,11 @@ static inline uint32_t node_heads_lb(node_t *n, unsigned width, uint32_t num, ui
  *     heads     | 0x41 | 0x52 | 0x52 | 0x52 | 0x52 | 0x60 |       key_head = 0x52
  *                       lo                         hi             1. [lo, hi): the run of equal heads
  *                       \______ records compared ______/          2. binary search on the whole keys
+ *
+ * Two steps of the binary search at a time: the records of a probe and of both probes that may follow it
+ * are read together. Each record is a cache miss, and a search that waits for one before it knows the next
+ * waits for them one after the other: on URLs an insert compares five records of its leaf (the heads of
+ * neighbouring keys are mostly equal), and that chain was half of the insert.
  */
 static inline uint32_t node_leaf_lb_ties(node_t *n, uint32_t lo, uint32_t num, uint64_t key_head, sp_key_t key, const sp_kfn_t *kf)
 {
@@ -75,24 +80,51 @@ static inline uint32_t node_leaf_lb_ties(node_t *n, uint32_t lo, uint32_t num, u
         else                                     hi = mid;
     }
     while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        if (sp_key_lt(node_record_key_(kf, SP_RD_ACQ(vals[mid].val)), key)) lo = mid + 1;
-        else                                                               hi = mid;
+        uint32_t mid   = lo + (hi - lo) / 2;
+        uint32_t left  = lo + (mid - lo) / 2, right = mid + 1 + (hi - mid - 1) / 2;   /* the next probe, either way */
+        sp_key_t below = left < mid ? node_record_key_(kf, SP_RD_ACQ(vals[left].val)) : SP_KEY_MIN;
+        sp_key_t above = right < hi ? node_record_key_(kf, SP_RD_ACQ(vals[right].val)) : SP_KEY_MIN;
+        sp_key_t at    = node_record_key_(kf, SP_RD_ACQ(vals[mid].val));
+        if (sp_key_lt(at, key)) {
+            lo = mid + 1;
+            if (right < hi) { if (sp_key_lt(above, key)) lo = right + 1; else hi = right; }
+        } else {
+            hi = mid;
+            if (left < mid) { if (sp_key_lt(below, key)) lo = left + 1; else hi = left; }
+        }
     }
     return lo;
 }
 
 /*
- * Leaf: first position whose key is >= key, in [0, num]; `key` is present iff the result is < num and
- * that entry holds it (node_leaf_holds). Also the insertion point. Heads first; among equal heads, whole keys.
+ * Whether key ends inside its head in a leaf (prefix length pfx, heads of `width` bytes: key_head), on a
+ * byte that is not zero. Every key of the leaf with that head then starts with key, so it is key or above
+ * it, and key's place is before them all: no record is read to tell. (A head is padded with zeros, so only
+ * a last byte that is not zero shows where the key ends: "a" and "a\0" have one head.) Integer keys kept
+ * in records end in their heads once a leaf's keys share their first bytes: a scan from one then reads
+ * no record at all.
+ */
+static inline int node_head_holds_key_(sp_key_t key, unsigned pfx, unsigned width, uint64_t key_head)
+{
+    size_t len = sp_key_len(key);
+    if (len <= pfx || len > pfx + width) return 0;
+    return ((key_head >> (8 * (pfx + width - len))) & 0xFF) != 0;
+}
+
+/*
+ * Leaf: first position among its sorted entries whose key is >= key, in [0, sorted] (a settled leaf: all
+ * its entries; the tail is in no order, node.h). `key` is among them iff the result is < sorted and that
+ * entry holds it (node_leaf_holds). Also where the key goes in. Heads first; among equal heads, whole keys.
  */
 static inline uint32_t node_leaf_lower_bound(node_t *n, sp_key_t key, const sp_kfn_t *kf)
 {
     const unsigned width    = SP_LW(kf);
+    const uint32_t sorted   = n->sorted;
     uint64_t       key_head = node_hkey(key, kf ? n->pfx : 0, width);
-    uint32_t       lo       = node_heads_lb(n, width, n->num, key_head);
-    if (!kf || lo == n->num || node_hd(n, width, lo) != key_head) return lo;   /* 8-byte keys: an equal head is the key */
-    return node_leaf_lb_ties(n, lo, n->num, key_head, key, kf);
+    uint32_t       lo       = node_heads_lb(n, width, sorted, key_head);
+    if (!kf || lo == sorted || node_hd(n, width, lo) != key_head) return lo;   /* 8-byte keys: an equal head is the key */
+    if (node_head_holds_key_(key, n->pfx, width, key_head)) return lo;
+    return node_leaf_lb_ties(n, lo, sorted, key_head, key, kf);
 }
 
 /* leaf: whether entry pos (< num) holds key */
@@ -169,13 +201,14 @@ static __attribute__((noinline)) uint32_t node_leaf_lb_rec_(node_t *n, uint64_t 
     return node_leaf_lb_ties(n, lo, num, key_head, key, kf);
 }
 
-/* leaf: first position whose key is >= key (see node_leaf_lower_bound), or SP_RESTART */
+/* a leaf read with no tail (num == sorted): first position whose key is >= key (see node_leaf_lower_bound), or SP_RESTART */
 static inline uint32_t node_leaf_lower_bound_opt(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf)
 {
     const unsigned width    = SP_LW(kf);
-    uint64_t       key_head = node_hkey(key, kf ? SP_RD(n->pfx) : 0, width);
+    const unsigned pfx      = kf ? SP_RD(n->pfx) : 0;
+    uint64_t       key_head = node_hkey(key, pfx, width);
     uint32_t       lo       = node_heads_lb(n, width, num, key_head);
-    if (__builtin_expect(kf != NULL, 0) && lo < num && node_hd(n, width, lo) == key_head)
+    if (__builtin_expect(kf != NULL, 0) && lo < num && node_hd(n, width, lo) == key_head && !node_head_holds_key_(key, pfx, width, key_head))
         return node_leaf_lb_rec_(n, v, num, key, key_head, kf, lo);
     return lo;
 }
@@ -249,8 +282,8 @@ static __attribute__((noinline)) uint32_t node_leaf_find_more_(node_t *n, uint64
 }
 
 /*
- * Position of `key` among the num entries of a leaf, num if it is absent, or SP_RESTART. Not an
- * insertion point: an insert needs node_leaf_lower_bound. The record of the first equal head is
+ * Position of `key` among the num entries of a leaf, sorted or of its tail alike, num if it is absent, or
+ * SP_RESTART. The record of the first equal head is
  * compared here, outside the search: fewer registers are live across key_of, so fewer are spilled
  * (a get's instructions are what limits how many gets the CPU overlaps).
  */

@@ -48,7 +48,9 @@ int sp_del(sp_t *t, const void *key, size_t len, uint64_t *old);
 /*
  * Range scan: copy up to `max` values whose keys are >= from, in ascending key order, into vals[];
  * returns how many (fewer than max means the end of the index was reached). The keys are in the records.
- * Lock-free. The keys of each leaf are read as a consistent snapshot (a value updated during the call
+ * It takes no lock, with one exception: a leaf whose latest inserts are not yet in key order is put in
+ * order first, under that leaf's lock (the sort those inserts left out; never waiting while it holds a
+ * lock). The keys of each leaf are read as a consistent snapshot (a value updated during the call
  * may be seen old or new, each on its own), but the scan as a whole is not: concurrent updates may or
  * may not be seen. What is guaranteed: keys are strictly ascending; every returned value was in the index
  * (under its key) at some moment during the call; a key present for the whole call and inside the

@@ -86,7 +86,7 @@ typedef struct {
     node_t  *next;       /* its right neighbour on the same level, NULL at the end; starts at hi */
     unsigned level;      /* 0 = leaf */
     unsigned num;        /* entries it holds (a leaf: keys; 0 for an empty leaf the tree keeps) */
-    sp_key_t first, last;/* a leaf with num > 0: its smallest and largest key */
+    sp_key_t first, last;/* sp_node_ends only: a leaf with num > 0: its smallest and largest key */
 } hint_node_t;
 
 /* what a model can report about itself (hint_stats); fields it has no notion of stay 0 */
@@ -113,6 +113,14 @@ node_t *sp_node_cover(struct sp *t, sp_key_t key, unsigned level);
  * state only); call it from feedback or a rebuild.
  */
 int sp_node_read(struct sp *t, node_t *n, hint_node_t *out);
+
+/*
+ * sp_node_ends: sp_node_read, and a leaf's smallest and largest key as well (out->first, out->last). They
+ * are read from the leaf's records in a tree with key_of, and a leaf whose keys are not all in order yet
+ * is put in order for it (under its lock, if that is free; else 0): for the few places that need the
+ * keys themselves, not for every look at a node.
+ */
+int sp_node_ends(struct sp *t, node_t *n, hint_node_t *out);
 
 /*
  * sp_node_kids: the children of a node above the leaves, as sp_node_read reads a node (one optimistic

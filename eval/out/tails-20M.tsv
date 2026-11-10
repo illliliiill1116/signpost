@@ -1,0 +1,36 @@
+# Leaf tails (src/node/settle.h) against main (5d37815), 2026-11-10, AMD Ryzen 7 9800X3D, WSL2. Raw runs; "main" and "tails" interleaved.
+# YCSB 20M (workloads20m; keys --ycsb ... --ycsb-a --ycsb-c --ycsb-e --q 1), xbench --ycsb --threads 8,16.
+# art and hot ran in the morning of the same day, beside the two morning zloc+key(main) rows; the afternoon rows are interleaved main / tails.
+index	keys	load	C1	C8	C16	A1	A8	A16	E1	E8	E16	MB
+art	20000000	5.69	7.260	54.22	66.62	6.156	40.80	46.66	1.188	7.64	10.80	510
+hot	20000000	2.68	10.367	62.46	79.66	7.642	50.13	71.70	1.610	11.88	16.03	572
+zloc+key(main,morning)	20000000	3.97	8.858	66.79	78.39	7.710	51.15	62.39	3.715	21.91	27.10	640
+zloc+key(main,morning)	20000000	4.33	11.250	78.39	91.65	8.706	58.53	66.60	4.361	29.89	32.44	640
+zloc+key(main)	20000000	4.24	9.909	69.61	88.40	8.105	53.63	71.59	3.995	27.74	40.92	639
+zloc+key(tails)	20000000	5.99	9.772	72.05	79.80	8.095	54.81	74.24	3.909	36.15	42.43	640
+zloc+key(main)	20000000	4.24	9.581	72.07	88.59	7.903	51.18	65.93	3.914	27.84	38.06	640
+zloc+key(tails)	20000000	6.13	9.889	70.32	90.80	8.004	51.20	67.22	3.810	35.52	42.83	640
+zloc(main)	20000000	4.16	11.272	78.70	98.66	9.858	65.39	87.20	3.536	25.47	31.69	738
+zloc(tails)	20000000	6.20	10.834	73.21	96.65	9.824	63.80	93.66	2.916	25.35	36.55	738
+zloc(main)	20000000	4.28	11.342	78.37	96.69	9.977	64.00	75.54	3.456	26.44	38.55	738
+zloc(tails)	20000000	6.26	10.838	78.89	97.31	9.960	66.85	89.35	2.899	25.88	40.60	738
+zloc(tails)	20000000	5.75	10.305	78.88	98.42	8.873	61.70	71.73	2.903	26.26	35.98	740
+zloc(main)	20000000	4.13	10.152	71.27	98.63	9.808	65.92	98.28	3.577	28.31	40.16	738
+zloc(tails)	20000000	6.07	11.486	74.65	86.52	9.920	68.62	91.12	2.999	24.89	31.87	740
+zloc(main)	20000000	4.25	11.180	80.31	101.71	11.328	70.16	91.29	3.770	26.13	39.88	738
+# Real strings (sbench --file, 10M lines, 9.5M loaded), interleaved main / tails. Full runs:
+# dist	len	index	keys	load	Cz1	Cu1	C8	C16	A1	A8	A16	E1	E8	E16	MB
+# cc.txt	64	zloc(main)	9500000	0.77	2.699	2.002	21.85	33.23	1.993	15.55	21.91	1.052	7.60	11.06	990
+# cc.txt	64	zloc(tails)	9500000	1.03	2.007	2.011	22.12	31.44	2.089	16.08	21.55	0.769	8.05	10.71	990
+# wiki.txt	21	zloc(main)	9500000	1.33	3.506	2.619	26.92	40.54	3.087	22.84	34.54	1.149	11.39	16.02	578
+# wiki.txt	21	zloc(tails)	9500000	1.76	3.227	2.569	27.11	35.33	2.974	20.78	30.24	1.387	11.59	14.73	578
+# cc.txt	64	zloc(main)	9500000	0.75	2.676	1.999	20.25	33.36	2.033	16.03	18.71	0.804	7.92	10.23	990
+# cc.txt	64	zloc(tails)	9500000	1.18	2.742	2.050	22.03	33.66	2.021	12.38	16.31	0.771	7.93	11.08	990
+# wiki.txt	21	zloc(main)	9500000	1.30	3.304	2.407	25.90	38.58	2.842	22.19	33.62	1.725	12.66	18.84	578
+# wiki.txt	21	zloc(tails)	9500000	1.52	3.176	2.535	27.35	39.34	2.979	22.70	35.64	1.408	11.33	18.23	578
+# Load and Cz1 only (four rounds each): cc load main 0.79 0.77 0.80 0.80, tails 1.11 1.15 1.19 1.18; Cz1 main 2.72 2.40 2.72 2.41, tails 2.75 2.63 2.71 2.69.
+#   wiki load main 1.22 1.25 1.27 1.29, tails 1.71 1.76 1.76 1.78; Cz1 main 3.48 3.49 3.50 3.55, tails 3.54 3.30 3.47 3.58.
+# Load on 16 threads (--load-threads 16, three rounds): cc main 8.78 9.18 8.97, tails 12.21 12.29 11.91; wiki main 13.35 13.90 13.20, tails 16.66 17.49 17.72.
+# eval/bench.c --scenario, 20M keys and operations, 8-byte keys, two rounds: Mops main / tails
+#   append timestamp latest 36.76 41.24 / 44.14 45.34; append pareto latest 17.44 18.01 / 19.47 19.76
+#   churn uniform 6.92 6.86 / 8.29 8.42; churn cluster 5.12 5.05 / 5.93 6.09; window cluster 19.72 19.81 / 20.23 19.80; read cluster 7.47 7.63 / 7.81 7.64

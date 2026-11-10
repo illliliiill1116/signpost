@@ -150,8 +150,9 @@ static inline void node_init(node_t *n, unsigned level, sp_key_t lo, sp_key_t hi
     sp_key_wr(n->lo, lo);
     sp_key_wr(n->hi, hi);
     SP_WR(n->num, 0);
+    SP_WR(n->sorted, 0);
     SP_WR(n->pfx, 0);
-    SP_WR(n->level, (uint16_t)level);
+    SP_WR(n->level, (uint8_t)level);
 }
 
 /* the node's key range contains `key` */

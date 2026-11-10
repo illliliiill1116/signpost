@@ -44,10 +44,10 @@ WEAKENINGS = [
     ("key-store-relaxed", "key_publication.c", "src/base/key.h",
      "__atomic_store_n(&(f).pl, sp_kw_.pl, __ATOMIC_RELEASE);", "__atomic_store_n(&(f).pl, sp_kw_.pl, __ATOMIC_RELAXED);",
      "sp_key_wr's pointer word relaxed (the same race, writer side)"),
-    ("harmless-insert-value-relaxed", "record_publication.c", "src/node/mutate.h",
-     "    SP_WR_REL(node_slots_w(n, width)[pos].val, s.val);   /* release: its record visible to readers (the lock's fences give that too, but tsan drops them) */",
-     "    SP_WR(node_slots_w(n, width)[pos].val, s.val);",
-     "node_insert_at stores the value relaxed: harmless, an insert bumps the version, and a reader that validated "
+    ("harmless-insert-value-relaxed", "record_publication.c", "src/node/settle.h",
+     "    SP_WR_REL(node_vals_w(n, width)[num].val, val);         /* release: as node_insert_at */",
+     "    SP_WR(node_vals_w(n, width)[num].val, val);",
+     "node_leaf_append stores the value relaxed: harmless, an insert bumps the version, and a reader that validated "
      "it is ordered after the unlock by vl_valid's fence"),
     ("harmless-quiet-update-relaxed", "record_publication.c", "test/model-checking/record_publication.c",
      "        SP_WR_REL(node_vals(leaf, NULL)[0].val, value);      /* as leaf_put's quiet update */",
