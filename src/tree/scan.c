@@ -3,20 +3,6 @@
 #include "tree/walk.h"
 
 /*
- * Walk the leaf chain. `cur` is the first key still wanted; it only moves
- * forward, and only after the leaf that covers it has been read and validated,
- * so a retry never repeats or skips an entry. Between leaves the walk follows
- * `next` hand-over-hand (the next version is loaded before the current leaf is
- * validated); when anything looks off it falls back to a fresh descent to `cur`.
- * A leaf with a tail (node.h) is settled first, under its lock, taken with the version the leaf was read
- * under: the one write a scan makes, the sort that the inserts into that leaf since the last scan left out.
- * Compiled once for each kind of tree (kf NULL: 8-byte keys), so the leaf layout is a constant.
- *
- *     leaves    [ a  b  c ] ---next---> [ d  e ] ---next---> [ f  g  h ]
- *                   ^ cur                 copied whole        up to max
- *               copy from cur on, validate, then cur = hi: the next leaf must start exactly there
- */
-/*
  * leaf, read under *v, seemed to have a tail: settle it. 1: done, and *v is the version this very unlock
  * gave it, so that what the scan knew of the leaf under the old one (that it is the leaf covering cur)
  * still holds under the new one: a version loaded afresh could be a later writer's, of a leaf that has
@@ -34,6 +20,20 @@ static __attribute__((noinline)) int scan_settle(node_t *leaf, uint64_t *v, cons
     return 1;
 }
 
+/*
+ * Walk the leaf chain. `cur` is the first key still wanted; it only moves
+ * forward, and only after the leaf that covers it has been read and validated,
+ * so a retry never repeats or skips an entry. Between leaves the walk follows
+ * `next` hand-over-hand (the next version is loaded before the current leaf is
+ * validated); when anything looks off it falls back to a fresh descent to `cur`.
+ * A leaf with a tail (node.h) is settled first, under its lock, taken with the version the leaf was read
+ * under: the one write a scan makes, the sort that the inserts into that leaf since the last scan left out.
+ * Compiled once for each kind of tree (kf NULL: 8-byte keys), so the leaf layout is a constant.
+ *
+ *     leaves    [ a  b  c ] ---next---> [ d  e ] ---next---> [ f  g  h ]
+ *                   ^ cur                 copied whole        up to max
+ *               copy from cur on, validate, then cur = hi: the next leaf must start exactly there
+ */
 static inline __attribute__((always_inline)) size_t scan_impl(sp_t *t, const sp_kfn_t *kf, sp_key_t from, uint64_t *vals, uint64_t *keys, size_t max)
 {
     node_t  *path[SP_MAX_HEIGHT];

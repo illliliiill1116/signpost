@@ -318,6 +318,14 @@ count of sorted entries takes two bytes of the header that `pfx` and `level` gav
 not run again. On 2026-10-19 FB+-tree loaded the URLs at 1.68 Mops (1 thread) and 18.8 (16 threads): the
 URL load is likely still below it.
 
+## Tried and not kept: a key's slot by interpolation (2026-10-18)
+
+A bound per leaf, and a get that interpolates the key's slot and reads the heads around the guess
+instead of every tag (branch `exp/leaf-interp`, deleted; commit `8b7d9a4`). On YCSB C at 100M (hashed
+keys) one-thread gets fell 6.94 → 5.65 Mops and the load 3.08 → 2.71. DRAM fills per get went down only
+2.99 → 2.86, because the tag lines next to the header come with the header anyway; the gain was eaten by
+the time the get waits for the header and then for the guess.
+
 ## Decisions
 
 - **[L1]** Trees of 8-byte keys keep today's layout; P1 to P3 apply to trees with records (one set of leaf

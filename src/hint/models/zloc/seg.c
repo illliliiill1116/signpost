@@ -130,7 +130,7 @@ zloc_seg_t *zloc_seg_build(const zloc_build_t *build, sp_key_t first)
     seg->slots     = (uint32_t)slots;
     seg->arena_cap = (uint32_t)arena_cap;
     seg->bytes     = at;
-    seg->heads      = (uint64_t (*)[ZLOC_SEG_F])(mem + off_head);
+    seg->heads     = (uint64_t (*)[ZLOC_SEG_F])(mem + off_head);
     seg->pfx       = (uint16_t *)(mem + off_pfx);
     seg->count     = (uint8_t *)(mem + off_count);
     seg->leaf      = (uint32_t *)(mem + off_leaf);

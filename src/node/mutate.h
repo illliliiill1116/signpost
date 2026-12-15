@@ -231,16 +231,6 @@ static inline void node_leaf_heads_update(node_t *n, const sp_kfn_t *kf)
 }
 
 /*
- * Leaf, locked: its prefix length becomes p (smaller; its fences have just widened). The bytes [p, pfx)
- * that every key shared go back in front of each head; they are the lower fence's (it is unchanged and
- * shares them). No record is read.
- *
- *     key            | shared prefix ......... | rest of the key ...
- *     old head (4 B)  <------- pfx -------->   [ h0 h1 h2 h3 ]
- *     new head (4 B)  <-- p -->[ s0 s1 | h0 h1 ]                      dropped = pfx - p = 2 bytes
- *                               ^ from the lower fence   ^ the old head, moved down by `dropped` bytes
- */
-/*
  * One head of a key taken `dropped` bytes earlier: `shared` holds the bytes every key shares from the new
  * start on (at the top of a word: a fence's sp_key_head at the new start).
  */
@@ -252,6 +242,16 @@ static inline uint64_t node_head_widen_(uint64_t head, unsigned width, uint64_t 
     return width == 8 ? full : full >> (64 - 8 * width);    /* back to `width` bytes */
 }
 
+/*
+ * Leaf, locked: its prefix length becomes p (smaller; its fences have just widened). The bytes [p, pfx)
+ * that every key shared go back in front of each head; they are the lower fence's (it is unchanged and
+ * shares them). No record is read.
+ *
+ *     key            | shared prefix ......... | rest of the key ...
+ *     old head (4 B)  <------- pfx -------->   [ h0 h1 h2 h3 ]
+ *     new head (4 B)  <-- p -->[ s0 s1 | h0 h1 ]                      dropped = pfx - p = 2 bytes
+ *                               ^ from the lower fence   ^ the old head, moved down by `dropped` bytes
+ */
 static inline void node_leaf_heads_widen(node_t *n, unsigned p)
 {
     const unsigned width   = SP_REC_W;
@@ -260,6 +260,5 @@ static inline void node_leaf_heads_widen(node_t *n, unsigned p)
     for (uint32_t i = 0; i < n->num; i++) node_hd_set(n, width, i, node_head_widen_(node_hd(n, width, i), width, shared, dropped));
     SP_WR(n->pfx, (uint8_t)p);
 }
-
 
 #endif

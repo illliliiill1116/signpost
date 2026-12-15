@@ -126,7 +126,7 @@ be tuning to a dataset), the interface gives models what they need to learn thei
 
 Rules: a key handle given to a model is valid only during the call; persistent model state holds
 projections or copies of key bytes, never key handles (a handle points into the tree's memory, which may
-be freed; bytes the model copied are its own: zloc's segments, docs/strdir.md). Event structs carry fences
+be freed; bytes the model copied are its own: zloc's segments, docs/segments.md). Event structs carry fences
 as handles valid during the callback.
 
 ## Lengths **[D1]**
@@ -292,7 +292,7 @@ oracle's own DRAM slot costs as much as the directory). Fills a URL get: L2 10.6
 DRAM 6.3 -> 5.9 (the leaf and the record stay). Fanout 32 is the same speed with more instructions. Not
 measured yet: anything but one-thread gets on a static tree. A real model has to hold key bytes ([D4] now
 allows copies) and keep up with splits: done as a segment entry in zloc, where many leaves start at one
-projection (docs/strdir.md, with the measurements). sbench, 10M keys: URLs Cz1 2.25 -> 2.99 Mops (HOT
+projection (docs/segments.md, with the measurements). sbench, 10M keys: URLs Cz1 2.25 -> 2.99 Mops (HOT
 2.66), C16 26 -> 32-34, A1 1.86 -> 2.30; titles Cz1 3.12 -> 3.64-3.70 (HOT 3.30), A1 2.66 -> 3.13-3.20;
 8-byte keys, SOSD and synthetic strings make no segment and stay level.
 

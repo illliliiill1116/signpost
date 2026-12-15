@@ -38,7 +38,8 @@
  *   sp_key_proj_exact(k, off) whether that projection is all of k past off (k ends by off + 8): then every
  *                             key with that projection or more is >= k; otherwise only those with more are
  *   sp_key_from_proj(p, off)  an 8-byte key with head p at off 0 (off > 0: the smallest key), to search by projection
- * Persistent model state holds projections, never keys.
+ * Persistent model state holds projections or copies of key bytes, never key handles (a handle points
+ * into memory the tree may free).
  */
 #ifndef SP_KEY_H
 #define SP_KEY_H

@@ -35,7 +35,8 @@
  *                        (smallest tree that gets a hierarchy), DEEPEN_CAP 1024 (leaves one deepen / refit
  *                        walk covers), SET_CAP 64 (entries a split or unlink rewrites under its locks),
  *                        RELAY_STEP 256 entries per relay step, RELAY_EVERY 8 (one hit in 8 takes a step),
- *                        LENS_ROOM 4 bytes of the common key prefix kept in the projections
+ *                        LENS_ROOM 4 bytes of the common key prefix kept in the projections;
+ *                        SP_ZLOC_OFF 0 (mechanisms turned off, for measurement only: below)
  *   SP_FEAT_METER   0  count hint landing outcomes per operation type (eval/ needs it)
  *   SP_FEAT_NOISE   0  random short pauses in the version lock, to widen race windows (test/linearizability)
  *   SP_FEAT_HUGEPAGE  1  ask for transparent huge pages for the node arena (madvise; chunks are 2 MB)

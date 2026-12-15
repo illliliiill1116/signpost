@@ -1,5 +1,5 @@
 /*
- * events.c -- splits and unlinks, as zoom: called with the tree's locks held, so they rewrite at most
+ * events.c -- splits, unlinks and shifts: called with the tree's locks held, so they rewrite at most
  * SP_ZLOC_SET_CAP leaf-pair entries; what they do not reach still names a valid start, and repair or a
  * fit takes it up. A segment (seg.h) where the change falls takes it as a slot inserted or redirected.
  * on_split also asks for the seed, and for a whole-tree fit once the tree has doubled.

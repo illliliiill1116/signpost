@@ -6,6 +6,21 @@ from. The hint model and a few parameters are compile-time switches, documented 
 [src/base/config.h](src/base/config.h). The hint models are `nop` (none: the baseline), `chaos` (hostile,
 for tests) and `zloc`; earlier ones (dmap, zoom, pfx) are in the git history.
 
+## Reading order
+
+1. [src/hint/hint.h](src/hint/hint.h): the valid-start lemma, the one idea the design rests on. A model only
+   proposes where an operation starts; the tree checks the proposal, so results never depend on the model.
+2. [src/tree/walk.h](src/tree/walk.h) and [src/tree/get.c](src/tree/get.c): the descent, the landing on a
+   proposed node, and a lookup.
+3. [docs/zloc.md](docs/zloc.md): the default model, with a small tree worked through by hand, what each of
+   its mechanisms earns, and what was tried and dropped.
+4. The design notes: [docs/keys.md](docs/keys.md) (byte-string keys held in records),
+   [docs/leaf.md](docs/leaf.md) (leaf layout, prefix truncation, leaf tails),
+   [docs/segments.md](docs/segments.md) (zloc on strings that projections cannot tell apart). They record
+   decisions as they were made, with the measurements of the day.
+5. [eval/README.md](eval/README.md) and [eval/out/README.md](eval/out/README.md): how the model is judged,
+   and the results.
+
 ## Layout
 
 Each directory depends only on the ones above it in this list.

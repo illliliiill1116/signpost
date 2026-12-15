@@ -8,8 +8,9 @@
  *
  * A leaf's head width w is the tree's: 8 bytes for a tree of 8-byte keys (its heads are its keys), and
  * SP_REC_W = 4 for a tree with key_of (docs/leaf.md P3: past the prefix, fewer bytes tell keys apart, and
- * the records settle ties; 2 bytes halved the load), so cap is SP_CAP or SP_CAP_REC. Every leaf function takes the tree's kf, and
- * w = SP_LW(kf) is a constant once a caller's kf is (the fast paths are compiled for each). The tags come
+ * the records settle ties; 2 bytes halved the load), so cap is SP_CAP or SP_CAP_REC. Every leaf function
+ * takes the tree's kf, and w = SP_LW(kf) is a constant once a caller's kf is (the fast paths are compiled
+ * for each). The tags come
  * first, in the cache line the header shares (a get reads the header anyway): values first instead cost a
  * get on 8-byte keys 7%.
  *

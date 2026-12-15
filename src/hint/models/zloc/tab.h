@@ -17,7 +17,7 @@
  * that come later beyond either end. Every key between those two shares the prefix up to the offset, and
  * projects to the 8 bytes after it (sp_key_proj_at); a key below the prefix projects to 0, one above to
  * UINT64_MAX, so the projection stays monotone over all keys (lossy, as always: only speed depends on it).
- * The offset and the prefix (as projections: models hold no keys) live behind the top table's entries
+ * The offset and the prefix (as big-endian words) live behind the top table's entries
  * and are copied with it; offset 0 is the plain sp_key_proj. When keys outside the prefix are in the tree
  * (feedback sees them in the leaf it reached), the whole tree is fitted again.
  */

@@ -230,7 +230,7 @@ static void test_tail_records(void)
             /* a few heads (the first 4 bytes), then bytes that decide; lengths differ, some keys prefixes of others */
             r->len = (uint8_t)(round % 3 == 0 ? 4 + rnd() % 4 : 5 + rnd() % 10);
             memset(r->bytes, 0, sizeof r->bytes);
-            for (int i = 0; i < r->len; i++) r->bytes[i] = (uint8_t)(i < 4 ? 'a' + (i == 3 ? rnd() % (round % 5 + 1) : 0) : rnd() % (round % 3 == 0 ? 8 : 3));
+            for (int i = 0; i < r->len && i < (int)sizeof r->bytes; i++) r->bytes[i] = (uint8_t)(i < 4 ? 'a' + (i == 3 ? rnd() % (round % 5 + 1) : 0) : rnd() % (round % 3 == 0 ? 8 : 3));
             sp_key_t key = sp_key_from_bytes(r->bytes, r->len);
             uint32_t pos = node_leaf_find_opt(n, vl_load(&n->ctrl), n->num, key, &kf);
             if (pos < n->num) continue;                         /* the leaf holds it */

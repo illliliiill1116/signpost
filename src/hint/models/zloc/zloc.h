@@ -1,11 +1,11 @@
 /*
- * zloc.h -- zoom with local and relayed maintenance: a hierarchy of tables fitted to the leaves (lookups are
- * zoom's), but no change is ever made in one go: a region that has gone bad is refitted on its own, and
- * what is big is done a little per operation (a relay).
+ * zloc.h -- a hierarchy of tables fitted to the leaves ("zoom"), kept up by LOCal and relayed maintenance:
+ * no change is ever made in one go: a region that has gone bad is refitted on its own, and what is big is
+ * done a little per operation (a relay). docs/zloc.md is the guide, with a worked example.
  *
- * The flat direct-mapped table (dmap) cuts the key space into equal buckets, which is right only when keys
- * are spread evenly: where they clump, one bucket spans dozens of leaves and the lookup walks or gives up.
- * zloc keeps the idea (one subtraction and one shift find the bucket) and fixes the geometry:
+ * A flat table that cuts the key space into equal buckets (one subtraction and one shift find the bucket)
+ * is right only when keys are spread evenly: where they clump, one bucket spans dozens of leaves and the
+ * lookup walks or gives up. zloc keeps the arithmetic and fixes the geometry:
  *
  *     projected keys   0 ......................................................................... 2^64
  *     leaves              |L1  |L2 |L3     |L4|L5|L6|L7|L8|L9|                |L10      |L11   |

@@ -222,6 +222,12 @@ static inline node_t *land_from(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
  */
 enum { LEAF_RETRY = -1, SLOW_PATH = -3 };
 
+/* the fences of leaf n, read under v, hold key: lo <= key < hi, and v still valid (out of line: a tie of heads, or an absent key) */
+static __attribute__((noinline)) int land_leaf_covers(node_t *n, uint64_t v, sp_key_t key)
+{
+    return node_fence_le_opt(n, v, &n->lo, key) == 1 && node_fence_le_opt(n, v, &n->hi, key) == 0 && vl_valid(&n->ctrl, v);
+}
+
 /*
  * The common case of land, for the fast paths: the model's candidate n (land_ask) is itself an unlocked
  * leaf of t covering key, exactly what land_from accepts with no step (a locked candidate is waited for once:
@@ -235,12 +241,6 @@ enum { LEAF_RETRY = -1, SLOW_PATH = -3 };
  * the key in the leaf needs no fences (a key the leaf holds is in its range), and one that does not
  * checks them then (land_leaf_covers). Not lazy: the fences are compared here (a put: it may insert).
  */
-/* the fences of leaf n, read under v, hold key: lo <= key < hi, and v still valid (out of line: a tie of heads, or an absent key) */
-static __attribute__((noinline)) int land_leaf_covers(node_t *n, uint64_t v, sp_key_t key)
-{
-    return node_fence_le_opt(n, v, &n->lo, key) == 1 && node_fence_le_opt(n, v, &n->hi, key) == 0 && vl_valid(&n->ctrl, v);
-}
-
 static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *version_out, int lazy)
 {
     if (!n) return NULL;
@@ -258,7 +258,6 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
     *version_out = v;
     return n;
 }
-
 
 /* the landing was not used after all (the leaf changed under us) */
 static inline void land_failed(hint_obs_t *obs) { obs->outcome = SP_OBS_REJECTED; }

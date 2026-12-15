@@ -1,13 +1,8 @@
+# YCSB 100M keys (workloads100m), records for every index (zloc+key: the key read from the record), xbench --ycsb --threads 16.
+# art, fb, hot: 2026-10-17. zloc+key: 2026-10-19 (segment entries, 73c936d), two runs; before leaf tails (tails-20M.tsv).
 index	keys	load	C1	C16	A1	A16	E1	E16	MB
 art	100000000	4.20	5.692	66.02	4.733	55.10	1.006	10.85	2544
 fb	100000000	2.49	4.057	48.47	3.476	43.72	1.468	24.10	3025
 hot	100000000	1.83	5.807	56.75	4.542	46.33	1.104	13.70	2575
-zloc+key	100000000	3.47	6.527	69.96	5.890	64.33	2.886	28.13	3499
-nop+key	100000000	2.18	2.918	39.34	2.583	35.51	1.803	21.45	3469
-zloc+key(shift)	100000000	3.02	6.399	69.38	5.712	60.35	2.746	26.83	3197
-zloc+key(shift)	100000000	2.94	6.667	74.72	5.803	62.47	2.962	31.14	3197
-# segment entries (73c936d) against before them (93dd5e7), xbench --ycsb --threads 16, two interleaved runs each, 2026-10-19:
-zloc+key(pre-seg)	100000000	2.94	6.969	68.29	6.347	60.00	2.810	30.70	3197
-zloc+key(seg)	100000000	2.85	7.168	67.34	6.283	70.31	2.930	29.10	3197
-zloc+key(pre-seg)	100000000	2.83	6.664	69.67	5.964	68.41	2.988	31.10	3197
-zloc+key(seg)	100000000	3.00	7.590	82.93	6.432	64.71	2.985	29.52	3197
+zloc+key	100000000	2.85	7.168	67.34	6.283	70.31	2.930	29.10	3197
+zloc+key	100000000	3.00	7.590	82.93	6.432	64.71	2.985	29.52	3197

@@ -50,7 +50,6 @@
  *   search.h  exact and optimistic searches
  *   mutate.h  inserts, removals, splits, and a leaf's prefix length
  *   settle.h  a leaf's tail: appends, and the tail sorted in
- *   settle.h  a leaf's tail: appends, and the tail sorted in
  */
 #ifndef SP_NODE_H
 #define SP_NODE_H
@@ -95,7 +94,6 @@ typedef struct {
 #include "node/tags.h"
 #include "node/search.h"
 #include "node/mutate.h"
-#include "node/settle.h"
 #include "node/settle.h"
 
 #endif

@@ -1,25 +1,14 @@
-# SOSD books / osm_cellids, 100M keys (keys --sosd ... --n 100000000 --q 32000000), xbench --ycsb --threads 16, 2026-10-18.
-# art: C and A only (XB_NOE): ART-OLC livelocks in its scans on books (readLockOrRestart in N48::getChildren), so its E1/E16 are missing.
+# SOSD books / osm_cellids, 100M keys (keys --sosd ... --n 100000000 --q 32000000), xbench --ycsb --threads 16.
+# art, fb, hot: 2026-10-18. zloc+key: 2026-10-19 (segment entries, 73c936d), two runs; before leaf tails (tails-20M.tsv).
+# art: C and A only (XB_NOE): ART-OLC livelocks in its scans on books (readLockOrRestart in N48::getChildren).
 data	index	keys	load	C1	C16	A1	A16	E1	E16	MB
 books	art	100000000	2.50	3.307	36.33	3.123	38.49	4690
 books	fb	100000000	2.42	3.873	37.20	3.545	37.96	1.362	18.67	3024
 books	hot	100000000	1.76	5.186	40.67	4.183	38.99	0.879	9.26	2965
-books	zloc+key	100000000	1.42	5.931	51.44	5.428	48.91	1.694	14.99	3193
-books	zloc	100000000	2.86	6.794	52.14	6.406	58.02	2.936	22.86	3672
 osm	art	100000000	1.88	3.383	33.94	2.911	33.42	4568
 osm	fb	100000000	2.36	3.747	36.22	3.455	35.02	1.366	16.05	3024
 osm	hot	100000000	1.68	4.745	38.57	3.770	36.27	0.828	7.99	2823
-osm	zloc+key	100000000	1.52	5.106	47.57	4.685	43.78	1.769	17.66	3215
-osm	zloc	100000000	2.65	5.990	54.43	5.859	54.38	2.587	21.66	3695
-# zloc+key after node_leaf_wants_heads (new heads when 1 in 8 neighbouring heads tie), same keys, 2026-10-18:
-books	zloc+key(ties)	100000000	2.61	5.981	51.91	5.378	46.22	2.788	23.12	3193
-osm	zloc+key(ties)	100000000	2.41	5.182	44.98	4.740	45.91	2.601	22.18	3215
-# segment entries (73c936d) against before them (93dd5e7), same keys, two interleaved runs each, 2026-10-19:
-books	zloc+key(pre-seg)	100000000	2.80	6.587	64.92	6.013	61.65	3.119	29.67	3195
-books	zloc+key(seg)	100000000	2.80	6.204	63.49	5.690	62.08	3.055	30.04	3195
-books	zloc+key(pre-seg)	100000000	2.77	6.059	49.44	5.668	59.27	3.104	29.67	3195
-books	zloc+key(seg)	100000000	2.78	6.521	66.32	5.986	61.92	3.130	29.97	3195
-osm	zloc+key(pre-seg)	100000000	2.60	5.793	59.77	5.206	55.35	2.708	26.55	3215
-osm	zloc+key(seg)	100000000	2.50	5.560	57.81	5.115	53.05	2.638	27.05	3215
-osm	zloc+key(pre-seg)	100000000	2.56	5.647	61.36	5.165	52.05	2.696	25.63	3215
-osm	zloc+key(seg)	100000000	2.54	5.711	61.18	5.184	53.44	2.695	24.70	3215
+books	zloc+key	100000000	2.80	6.204	63.49	5.690	62.08	3.055	30.04	3195
+books	zloc+key	100000000	2.78	6.521	66.32	5.986	61.92	3.130	29.97	3195
+osm	zloc+key	100000000	2.50	5.560	57.81	5.115	53.05	2.638	27.05	3215
+osm	zloc+key	100000000	2.54	5.711	61.18	5.184	53.44	2.695	24.70	3215

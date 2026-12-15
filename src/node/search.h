@@ -283,9 +283,9 @@ static __attribute__((noinline)) uint32_t node_leaf_find_more_(node_t *n, uint64
 
 /*
  * Position of `key` among the num entries of a leaf, sorted or of its tail alike, num if it is absent, or
- * SP_RESTART. The record of the first equal head is
- * compared here, outside the search: fewer registers are live across key_of, so fewer are spilled
- * (a get's instructions are what limits how many gets the CPU overlaps).
+ * SP_RESTART. The record of the first equal head is compared here, outside the search: fewer registers
+ * are live across key_of, so fewer are spilled (a get's instructions are what limits how many gets the
+ * CPU overlaps).
  */
 static inline uint32_t node_leaf_find_opt(node_t *n, uint64_t v, uint32_t num, sp_key_t key, const sp_kfn_t *kf)
 {
