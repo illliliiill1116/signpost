@@ -3,7 +3,8 @@
  * other, trailing and embedded zero bytes (equal heads), keys that start with 8 x 0xFF (the head of
  * +infinity), long shared prefixes (many equal heads), lengths 1 and 255; inserts, updates (the old
  * record retired), deletes down to empty, scans, sp_check (one owner per key copy) after each phase;
- * then threads writing their own keys while reading and scanning, records retired through sp_retire.
+ * then threads writing their own keys while reading any thread's under sp_pin, records retired through
+ * sp_retire, whose free function checks it runs outside any operation and calls signpost itself.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -297,6 +298,17 @@ typedef struct {
     bkey_t *ks;                                                  /* T * PER keys, thread i owns [i * PER, (i+1) * PER) */
 } conc_t;
 
+/* a free function that may call signpost, as sp_retire allows: it runs outside any operation or pin */
+static sp_t *conc_tree;
+static void free_rec_reentrant(uint64_t v)
+{
+    CHECK(ebr_my_slot && !ebr_inside(), "free_fn inside an operation or pin");
+    const rec_t *r = (const rec_t *)(uintptr_t)v;
+    uint64_t x;
+    if (conc_tree) sp_get(conc_tree, r->k, r->len, &x);
+    free_rec(v);
+}
+
 static void worker(void *arg, int tid)
 {
     conc_t *c = arg;
@@ -312,18 +324,21 @@ static void worker(void *arg, int tid)
             case 0:
             case 1:
                 r = sp_put(c->t, k->b, k->len, mk(k->b, k->len, s), &old);
-                if (r == 0) sp_retire(c->t, old, free_rec);
+                if (r == 0) sp_retire(c->t, old, free_rec_reentrant);
                 break;
-            case 2: {
+            case 2: {                                       /* any thread's key: its record may be retired at once */
+                const bkey_t *o = &c->ks[(s >> 8) % ((size_t)T * PER)];
                 uint64_t v;
-                if (sp_get(c->t, k->b, k->len, &v) == 1) {     /* my key: nobody else retires its record */
+                sp_pin();
+                if (sp_get(c->t, o->b, o->len, &v) == 1) {
                     const rec_t *rec = (const rec_t *)(uintptr_t)v;
-                    CHECK(rec->len == k->len && !memcmp(rec->k, k->b, k->len), "thread %d: wrong record", tid);
+                    CHECK(rec->len == o->len && !memcmp(rec->k, o->b, o->len), "thread %d: wrong record", tid);
                 }
+                sp_unpin();
                 break;
             }
             default:
-                if (sp_del(c->t, k->b, k->len, &old) == 1) sp_retire(c->t, old, free_rec);
+                if (sp_del(c->t, k->b, k->len, &old) == 1) sp_retire(c->t, old, free_rec_reentrant);
                 break;
             }
         }
@@ -333,6 +348,7 @@ static void worker(void *arg, int tid)
 static void test_threads(void)
 {
     conc_t c = {sp_new(key_of, NULL), malloc((size_t)T * PER * sizeof(bkey_t))};
+    conc_tree = c.t;
     size_t total = 0;
     bkey_t *all = malloc((size_t)T * PER * 2 * sizeof *all);
     while (total < (size_t)T * PER) {                           /* distinct keys, shuffled out to the threads */
@@ -351,6 +367,8 @@ static void test_threads(void)
         if (sp_del(c.t, c.ks[i].b, c.ks[i].len, &old) == 1) free_rec(old);
     }
     check_tree(c.t, "drained");
+    ebr_quiesce();                                              /* the free functions call into c.t */
+    conc_tree = NULL;
     sp_free(c.t);
     free(c.ks);
     free(all);

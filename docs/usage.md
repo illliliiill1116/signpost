@@ -65,6 +65,7 @@ int main(void)
     put(t, "banana", 7);
     put(t, "apple", 4);                                     /* replaces the first apple */
 
+    sp_pin();                                               /* the records read below stay until sp_unpin */
     uint64_t val;
     if (sp_get(t, "apple", 5, &val) == 1)
         printf("apple: %d\n", rec_of(val)->count);
@@ -73,6 +74,7 @@ int main(void)
     size_t   n = sp_scan(t, "ap", 2, vals, 16);             /* keys >= "ap", ascending */
     for (size_t i = 0; i < n; i++)
         printf("%.*s %d\n", (int)rec_of(vals[i])->len, rec_of(vals[i])->key, rec_of(vals[i])->count);
+    sp_unpin();
 
     uint64_t old;
     if (sp_del(t, "banana", 6, &old) == 1)
@@ -117,7 +119,13 @@ banana 7
 - **A record's key never changes** while its value is in the tree. `key_of(val)` must return the key the
   value was put under.
 - **Replaced and deleted records go to `sp_retire`.** Another thread may still be reading one, so do not
-  free it yourself. `sp_retire` frees it once no operation in flight can see it.
+  free it yourself. `sp_retire` calls your free function once no operation or pin can see the record.
+  That call happens outside any operation or pin of the thread that makes it, so the function may call
+  signpost too.
+- **Read records between `sp_pin()` and `sp_unpin()`.** Once `sp_get` or `sp_scan` returns, another
+  thread may replace the value and retire its record. A record whose value you got inside a pin is not
+  freed before the pin ends. Pins nest, and any call may be made inside one. Keep them short: while a
+  thread is pinned, nothing retired after the pin began is freed, in any tree.
 - **`sp_free` frees the tree, not your records**, and needs every other thread to have stopped using the
   tree. Free the records that are still in it yourself, as the example does.
 - **A scan is not a snapshot.** Keys come back in order, every value was in the tree at some moment of

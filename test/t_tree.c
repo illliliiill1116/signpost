@@ -109,10 +109,25 @@ static void test_edges(void)
     sp_free(t);
 }
 
+/* tree ids: a node's owner names its tree, so no two live trees share one, however many came and went */
+static void test_ids(void)
+{
+    sp_t *keep = sp_new(NULL, NULL);
+    sp_put_u64(keep, 1, 1);
+    for (unsigned i = 0; i < 70000; i++) {
+        sp_t *t = sp_new(NULL, NULL);
+        CHECK(t->id != 0 && t->id != keep->id, "tree %u got id %u (kept tree: %u)", i, t->id, keep->id);
+        sp_free(t);
+        if (test_errs) break;
+    }
+    sp_free(keep);
+}
+
 int main(void)
 {
     printf("SP_CAP=%zu SP_MAX_HEIGHT=%d\n", (size_t)SP_CAP, (int)SP_MAX_HEIGHT);
     test_edges();
+    test_ids();
     run("asc",     g_asc);
     run("desc",    g_desc);
     run("dense",   g_dense);

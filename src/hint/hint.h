@@ -7,10 +7,13 @@
  *   Valid-start lemma. A live node of this tree, on ANY level, with lo <= key (lo:
  *   the node's lower fence) is always a legal place to start looking for key: walking right on its level
  *   reaches the node that covers key there, and going down from that one reaches
- *   the leaf that covers key. It holds because lo never moves (nodes never merge
- *   leftwards, node.h) and only leaves are ever unlinked: internal nodes only
- *   split, so an internal node, once part of the tree, stays a valid start for
- *   good. So the tree only checks, on landing, that the candidate is unlocked,
+ *   the leaf that covers key. Nodes never merge leftwards and only leaves are
+ *   ever unlinked, so an internal node's lo never moves (node.h): once part of
+ *   the tree, it stays a valid start for good. A leaf's lo moves up when the
+ *   leaf gives its first entries to its left neighbour (a shift), so a leaf
+ *   that was a valid start may stop being one. The tree reads lo on landing
+ *   under the version the operation then validates, and the model hears of
+ *   the move (on_shift). So the tree only checks, on landing, that the candidate is unlocked,
  *   a live node owned by this tree, and not above key; it walks right for at
  *   most SP_HINT_MAX_HOPS steps (all levels together) and then down to the leaf.
  *   Anything else -- NULL, a stale node, a recycled node, another tree's node --

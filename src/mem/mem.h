@@ -28,6 +28,14 @@
  * was measured on 2026-10-02 and 2026-10-03 and gained nothing measurable at 1 to
  * 16 threads: the store is what costs, not its fence.)
  *
+ * Pins. sp_pin is an enter the user holds (ebr_pin), and pins nest. While a thread is pinned
+ * (EBR_PINNED), its operations neither enter nor exit: the pin's enter protects them.
+ *
+ * Records. A record from sp_retire is freed by the user's function, which may be slow or call signpost
+ * itself. So it never runs where a reclaim happens to be (that may be inside an operation, under node
+ * locks): a record whose grace period is over waits (EBR_READY) until its thread is outside (the end
+ * of ebr_exit or ebr_unpin, sp_retire outside an operation, ebr_quiesce, thread exit).
+ *
  * Rules
  *   node_alloc    returns a private node: unlocked, level SP_LEVEL_DEAD, owner 0,
  *                 num 0. The caller node_init()s it.
@@ -118,17 +126,32 @@ typedef struct {
 } ebr_slot_t;
 
 /* Defer `fn(p)` until no operation that was running now can still hold `p`.
-   For memory that is not a node (nodes have node_retire). The caller need not be inside an operation. */
+   For memory that is not a node (nodes have node_retire). The caller need not be inside an operation.
+   fn may run inside any operation, under node locks: it must only free. */
 void ebr_retire(void *p, void (*fn)(void *));
-/* the same for `fn(val)`: a value that names memory (sp_retire's records) */
+/* the same for `fn(val)`: a value that names memory (sp_retire's records). fn runs outside ("Records") */
 void ebr_retire_val(uint64_t val, void (*fn)(uint64_t));
 
 extern uint64_t           ebr_epoch;
 extern __thread ebr_slot_t *ebr_my_slot;
+/* what an exit must look at, one word so that the common exit tests once */
+enum { EBR_PINNED = 1,      /* inside sp_pin: operations neither enter nor exit */
+       EBR_READY  = 2 };    /* records past their grace period wait to be freed ("Records") */
+extern __thread unsigned    ebr_attn;
 ebr_slot_t *ebr_register(void);
+void        ebr_exit_slow(void);
+void        ebr_pin(void);
+void        ebr_unpin(void);
+
+/* inside an operation or a pin: this thread's slot holds an epoch (only this thread writes it) */
+static inline int ebr_inside(void)
+{
+    return ebr_my_slot && (__atomic_load_n(&ebr_my_slot->state, __ATOMIC_RELAXED) & 1);
+}
 
 static inline void ebr_enter(void)
 {
+    if (__builtin_expect(ebr_attn & EBR_PINNED, 0)) return;   /* the pin's enter protects this operation too */
     ebr_slot_t *s = ebr_my_slot ? ebr_my_slot : ebr_register();
     SP_ASSERT(!(s->state & 1));                       /* operations do not nest */
     uint64_t e = __atomic_load_n(&ebr_epoch, __ATOMIC_SEQ_CST);
@@ -142,6 +165,10 @@ static inline void ebr_enter(void)
 
 static inline void ebr_exit(void)
 {
+    if (__builtin_expect(ebr_attn != 0, 0)) {
+        ebr_exit_slow();
+        return;
+    }
     __atomic_store_n(&ebr_my_slot->state, 0, __ATOMIC_RELEASE);
 }
 

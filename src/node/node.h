@@ -6,12 +6,15 @@
  * (k, child) at level l >= 1 routes keys >= k to `child`.
  *
  * Every node covers [lo, hi):
- *   lo  -- its lower fence. FIXED for the whole life of the node: nodes never
- *          merge leftwards, so nothing ever moves lo. The first node of each
- *          level (the sentinel) has lo == SP_KEY_MIN.
+ *   lo  -- its lower fence. An internal node's never moves: nodes never merge
+ *          leftwards. A leaf's moves only when entries move between it and
+ *          its left neighbour (a shift, tree/shift.c): up when the leaf gives
+ *          its first entries away, down when it takes the neighbour's last.
+ *          The first node of each level (the sentinel) has lo == SP_KEY_MIN
+ *          for good.
  *   hi  -- the fence of its right neighbour, i.e. next->lo (SP_KEY_MAX at the end).
- *          It shrinks when the node splits and grows when a neighbour is
- *          absorbed into it.
+ *          It shrinks when the node splits, grows when a neighbour is
+ *          absorbed into it, and moves with a shift.
  *
  * Consequences the rest of the design leans on:
  *   - Height only grows (root split); it is bounded by SP_MAX_HEIGHT below.

@@ -5,6 +5,9 @@
 
 uint64_t           ebr_epoch = 2;
 __thread ebr_slot_t *ebr_my_slot;
+__thread unsigned    ebr_attn;
+static __thread garb_t  *ebr_ready;                       /* records past their grace period (mem.h, "Records") */
+static __thread unsigned pin_depth;
 static ebr_slot_t  slots[SP_MAX_THREADS] __attribute__((aligned(SP_CACHE_LINE)));
 static unsigned    slots_hi;                               /* atomic: 1 + highest slot index ever claimed */
 
@@ -45,15 +48,59 @@ static void free_list(node_t *n)
     }
 }
 
+/* past their grace period: the tree's own garbage freed now, records moved to ebr_ready (mem.h, "Records") */
 static void free_garbage(garb_t *item)
 {
     while (item) {
         garb_t *next = item->next;
-        if (item->val_fn) item->val_fn(item->arg);
-        else item->fn((void *)(uintptr_t)item->arg);
-        free(item);
+        if (item->val_fn) {
+            item->next = ebr_ready;
+            ebr_ready  = item;
+            ebr_attn  |= EBR_READY;
+        } else {
+            item->fn((void *)(uintptr_t)item->arg);
+            free(item);
+        }
         item = next;
     }
+}
+
+/* outside: the user's functions may call signpost, which may leave more records ready */
+static void free_ready(void)
+{
+    SP_ASSERT(!ebr_inside());
+    while (ebr_ready) {
+        garb_t *item = ebr_ready;
+        ebr_ready = NULL;
+        ebr_attn &= ~(unsigned)EBR_READY;
+        while (item) {
+            garb_t *next = item->next;
+            item->val_fn(item->arg);
+            free(item);
+            item = next;
+        }
+    }
+}
+
+void ebr_exit_slow(void)
+{
+    if (ebr_attn & EBR_PINNED) return;
+    __atomic_store_n(&ebr_my_slot->state, 0, __ATOMIC_RELEASE);
+    free_ready();
+}
+
+void ebr_pin(void)
+{
+    if (pin_depth++) return;
+    ebr_enter();
+    ebr_attn |= EBR_PINNED;
+}
+
+void ebr_unpin(void)
+{
+    if (!pin_depth || --pin_depth) return;
+    ebr_attn &= ~(unsigned)EBR_PINNED;
+    ebr_exit();
 }
 
 /*
@@ -174,6 +221,7 @@ void ebr_retire_val(uint64_t val, void (*fn)(uint64_t))
     if (!item) mem_die("out of memory");
     *item = (garb_t){.arg = val, .val_fn = fn};
     retire_item(item);
+    if (ebr_ready && !ebr_inside()) free_ready();
 }
 
 /* a bucket of an exiting thread (nodes or garbage), for whoever reclaims next */
@@ -194,6 +242,11 @@ static void orphan(node_t *nodes, garb_t *garbage, uint64_t ep)
 /* thread exit: hand the buckets to whoever reclaims next, release the slot */
 void ebr_thread_exit(tl_t *local)
 {
+    if (!ebr_inside()) free_ready();
+    if (ebr_ready) orphan(NULL, ebr_ready, 0);         /* it exits pinned: past their grace period, for anyone */
+    ebr_ready = NULL;
+    ebr_attn  = 0;
+    pin_depth = 0;
     for (int bucket = 0; bucket < 3; bucket++) {
         if (local->limbo[bucket].head)   orphan(local->limbo[bucket].head, NULL, local->limbo[bucket].ep);
         if (local->garbage[bucket].head) orphan(NULL, local->garbage[bucket].head, local->garbage[bucket].ep);
@@ -230,4 +283,5 @@ void ebr_quiesce(void)
     tl_t *local = self();
     for (int i = 0; i < 3; i++) try_advance();
     reclaim(local);
+    if (!ebr_inside()) free_ready();
 }

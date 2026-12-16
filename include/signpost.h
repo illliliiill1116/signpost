@@ -9,8 +9,11 @@
  * the rest from the value. Every value is then a handle to a record that holds its key, and
  * key_of(value) returns that key.
  *   - A record's key must not change while its value is in the tree.
- *   - A record that an update replaced or a delete removed may still be read by operations in flight.
- *     Hand it to sp_retire, which frees it once no operation can see it.
+ *   - A record that an update replaced or a delete removed may still be read by operations in flight,
+ *     and by threads that got its value. Hand it to sp_retire, which frees it once no operation or pin
+ *     can see it.
+ *   - Read the record of a value from sp_get or sp_scan between sp_pin and sp_unpin: another thread may
+ *     retire it as soon as the call returns.
  * A tree made without key_of (NULL) holds 8-byte keys only, and its values are any 64-bit numbers.
  *
  * Integer keys are their 8 bytes big-endian (the _u64 calls), so their order is numeric. Every 64-bit
@@ -64,8 +67,19 @@ int sp_del(sp_t *t, const void *key, size_t len, uint64_t *old);
  */
 size_t sp_scan(sp_t *t, const void *from, size_t len, uint64_t *vals, size_t max);
 
-/* calls free_fn(val) once no operation in flight can still read val's record (trees with key_of) */
+/*
+ * Calls free_fn(val) once no operation or pin can still read val's record (trees with key_of). free_fn
+ * runs on a thread that uses signpost, outside any operation or pin of its own, so it may call signpost.
+ */
 void sp_retire(sp_t *t, uint64_t val, void (*free_fn)(uint64_t val));
+
+/*
+ * Between sp_pin and sp_unpin, no record whose value this thread gets from a tree is freed: read records
+ * there. Pins nest, and any call may be made inside one. Keep them short: while a thread is pinned,
+ * nothing retired after the pin began is freed, in any tree.
+ */
+void sp_pin(void);
+void sp_unpin(void);
 
 /* integer keys (8 bytes big-endian). The same results as above, and every number is a valid key. */
 int sp_get_u64(sp_t *t, uint64_t key, uint64_t *val);   /* 1 found, 0 not present */

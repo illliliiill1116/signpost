@@ -101,7 +101,7 @@ typedef struct {
 struct sp {
     unsigned height;                 /* number of levels, >= 1; SP_RD_ACQ / SP_WR_REL */
     node_t  *head[SP_MAX_HEIGHT];
-    uint16_t id;                     /* stamped into node->owner */
+    uint16_t id;                     /* stamped into node->owner; no other live tree has it (tree.c) */
     sp_kfn_t kfs;                    /* key_of, and its context */
     const sp_kfn_t *kf;              /* &kfs, or NULL: 8-byte keys only (node.h) */
     size_t   unlinked;               /* leaves unlinked so far (statistics); atomic add */

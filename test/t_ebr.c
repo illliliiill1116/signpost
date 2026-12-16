@@ -8,6 +8,9 @@
  *             it entered may be freed, however many scans run
  *   stress    threads alloc/retire at full speed; once all exited and the
  *             system is quiet, every node is back (no leak, no double free)
+ *   nest      pins nest, and operations inside a pin leave it held
+ *   records   sp_retire's functions run only outside any operation, however the
+ *             retires and reclaims interleave with operations and pins
  */
 #include <pthread.h>
 #include <sched.h>
@@ -181,6 +184,64 @@ static void test_stress(void)
     CHECK(live_now() == base, "leak: live=%zu base=%zu", live_now(), base);
 }
 
+static void test_nest(void)
+{
+    ebr_pin();
+    ebr_pin();
+    ebr_enter();
+    CHECK(ebr_my_slot->state & 1);
+    ebr_exit();
+    CHECK(ebr_my_slot->state & 1, "an operation inside a pin left it");
+    ebr_unpin();
+    CHECK(ebr_my_slot->state & 1, "an inner unpin left the outer pin");
+    ebr_unpin();
+    CHECK(ebr_my_slot->state == 0 && !(ebr_attn & EBR_PINNED));
+}
+
+static int g_vals, g_vals_inside;
+static void count_val(uint64_t v)
+{
+    (void)v;
+    __atomic_fetch_add(&g_vals, 1, __ATOMIC_RELAXED);
+    if (ebr_inside()) __atomic_fetch_add(&g_vals_inside, 1, __ATOMIC_RELAXED);
+}
+
+static void records_worker(void *arg, int tid)
+{
+    (void)arg;
+    uint64_t s = 0x2545F4914F6CDD1Dull * (uint64_t)(tid + 1);
+    for (int i = 0; i < 20000; i++) {
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        int pinned = s & 1;
+        if (pinned) ebr_pin();                         /* a pin around the operation */
+        ebr_enter();
+        node_retire(node_alloc());                     /* reclaims run in here */
+        if (s & 2) ebr_retire_val(i, count_val);
+        ebr_exit();
+        if (s & 4) ebr_retire_val(i, count_val);
+        if (pinned) ebr_unpin();
+    }
+}
+
+static void test_records(void)
+{
+    g_vals = g_vals_inside = 0;
+    size_t base = live_now();
+    test_parallel(8, records_worker, NULL);
+    ebr_quiesce();
+    CHECK(g_vals_inside == 0, "%d of sp_retire's functions ran inside an operation", g_vals_inside);
+    int want = 0;
+    for (int tid = 0; tid < 8; tid++) {
+        uint64_t s = 0x2545F4914F6CDD1Dull * (uint64_t)(tid + 1);
+        for (int i = 0; i < 20000; i++) {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            want += !!(s & 2) + !!(s & 4);
+        }
+    }
+    CHECK(g_vals == want, "%d of %d records freed", g_vals, want);
+    CHECK(live_now() == base, "leak: live=%zu base=%zu", live_now(), base);
+}
+
 int main(void)
 {
     printf("SP_NODE_SIZE=%d\n", SP_NODE_SIZE);
@@ -190,6 +251,8 @@ int main(void)
     test_garbage();
     test_pinned();
     test_stress();
+    test_nest();
+    test_records();
     mem_stats_t s; mem_stats(&s);
     printf("carved=%zu live=%zu\n", s.carved, s.live);
     return TEST_DONE();

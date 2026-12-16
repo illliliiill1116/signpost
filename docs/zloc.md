@@ -36,9 +36,12 @@ candidate n:
 ```
 
 This works because of the **valid-start lemma** (`src/hint/hint.h`): any live node of the tree with
-`lo <= key` is a legal place to start looking for `key`. A node's `lo` never moves (nodes never merge
-leftwards), so walking right from it reaches the node that covers the key, and going down from there
-reaches the leaf.
+`lo <= key` is a legal place to start looking for `key`. Walking right from it reaches the node that
+covers the key, and going down from there reaches the leaf. An internal node's `lo` never moves (nodes
+never merge leftwards), so it stays a valid start for good. A leaf's `lo` moves up when the leaf gives
+its first keys to its left neighbour (a shift, [leaf.md](leaf.md#shorter-keys-in-the-node), "Fuller
+leaves"). The tree reads `lo` on landing under the version the operation then validates, so a leaf
+that stopped being a valid start is rejected. zloc also hears of the move (`on_shift`).
 
 So nothing zloc does can change a result, only speed. An entry may be stale, point at a recycled node
 or name the wrong leaf: the operation costs more, and stays correct. That is why the code below so
