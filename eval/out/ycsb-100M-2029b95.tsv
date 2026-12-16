@@ -1,0 +1,12 @@
+# YCSB 100M keys (workloads100m), records for every index, xbench --ycsb --threads 16; signpost at 2029b95 (leaf tails, the update lock).
+# AMD Ryzen 7 9800X3D (8 cores, 16 threads), WSL2, 2026-12-16, all rows on the same boot; zloc+key three rounds, nop+key two, the others one.
+index	keys	load	C1	C16	A1	A16	E1	E16	MB
+zloc+key	100000000	4.60	7.474	79.86	6.394	69.02	3.503	39.62	3197
+zloc+key	100000000	4.29	7.753	85.48	6.405	65.89	3.523	38.89	3197
+art	100000000	3.62	5.680	68.24	5.112	54.60	1.051	10.66	2544
+fb	100000000	2.54	4.276	51.71	3.471	44.61	1.500	24.36	3025
+hot	100000000	1.76	5.961	57.22	4.544	45.43	1.076	14.33	2575
+nop+key	100000000	2.69	3.111	38.98	2.717	36.68	2.317	28.40	3167
+nop+key	100000000	2.54	3.149	36.57	2.825	31.85	2.251	25.42	3167
+zloc+key	100000000	4.25	7.518	59.39	6.090	67.19	3.464	37.74	3197
+[exited with code 0]

@@ -1,0 +1,27 @@
+# SOSD books, osm_cellids and fb, 100M keys in random order (keys --sosd ... --n 100000000 --q 32000000), xbench --ycsb --threads 16; signpost at 2029b95.
+# AMD Ryzen 7 9800X3D (8 cores, 16 threads), WSL2, 2026-12-16, one round, all rows on one boot.
+# fb: its 9 keys at 2^54 and up squeezed into [2^54, 2^55) in order, every other key as it is (keys.c).
+# art: no E (XB_NOE; ART-OLC's scans livelock on books). alex+: GRE's concurrent ALEX+, no E (its scans livelock once keys were inserted);
+# (bulk): all keys bulk-loaded, sorted, load is the bulk rate; (half): half bulk-loaded, half inserted one by one, load is the inserts.
+data	index	keys	load	C1	C16	A1	A16	E1	E16	MB
+books	zloc+key	100000000	3.96	6.147	60.78	5.547	54.23	2.584	28.68	3195
+books	nop+key	100000000	2.48	2.952	38.02	2.720	36.51	1.837	22.30	3169
+books	art	100000000	2.34	3.342	44.84	2.796	38.92	-	-	4690
+books	fb	100000000	2.25	3.950	47.22	3.647	42.87	1.382	21.22	3024
+books	hot	100000000	1.74	5.377	49.20	4.303	37.01	0.843	10.61	2965
+books	alex+(bulk)	100000000	4.49	9.120	85.84	8.640	73.35	-	-	3857
+books	alex+(half)	100000000	3.90	9.395	84.19	8.629	82.83	-	-	3739
+osm	zloc+key	100000000	3.56	5.498	60.93	5.108	54.42	2.376	25.91	3219
+osm	nop+key	100000000	2.42	3.034	40.07	2.824	27.59	1.563	23.17	3167
+osm	art	100000000	2.50	3.466	45.41	3.318	42.43	-	-	4568
+osm	fb	100000000	2.27	3.665	41.75	3.486	40.71	1.368	20.81	3024
+osm	hot	100000000	1.68	5.089	40.08	3.890	43.70	0.848	10.74	2823
+osm	alex+(bulk)	100000000	4.16	5.078	53.64	4.840	43.74	-	-	4116
+osm	alex+(half)	100000000	2.15	4.791	47.53	4.619	51.43	-	-	4198
+fb	zloc+key	100000000	4.19	6.220	64.88	5.699	50.76	2.846	33.32	3218
+fb	nop+key	100000000	2.62	3.099	39.53	2.900	36.89	2.237	26.44	3169
+fb	art	100000000	2.50	3.367	44.52	3.118	33.62	-	-	4673
+fb	fb	100000000	2.56	3.964	46.97	3.479	45.17	1.083	18.98	3024
+fb	hot	100000000	1.75	5.313	48.07	4.319	44.85	0.807	9.71	2865
+fb	alex+(bulk)	100000000	4.59	4.022	45.29	4.051	45.20	-	-	4090
+fb	alex+(half)	100000000	1.80	3.852	43.35	3.716	42.08	-	-	4259

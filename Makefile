@@ -243,7 +243,8 @@ clean:
 # ---- against external indexes (eval/ext; eval/README.md) ----
 # IndexResearch (ART-OLC, FB+-tree, HOT, BTreeOLC; also masstree, stx), built with its own CMake under IDX/build.
 # signpost stores a pointer to a record as its value, as the others do (eval/ext/xbench.cpp).
-# make bench-ycsb: YCSB's own C, A and E (scans) at YCSB_N keys from YCSB_DIR; one index at a time in memory.
+# make bench-ycsb: YCSB's C, A and E (scans) from the files in YCSB_BIG (build/ext/ycsb_gen writes them,
+# eval/README.md); one index at a time in memory.
 # EXT_SP names hint models.
 IDX       ?= $(HOME)/index_research/IndexResearch
 EXT_N     ?= 20000000
@@ -253,6 +254,9 @@ EXT_SP    ?= nop zloc
 YCSB_DIR  ?= $(HOME)/index_research/workloads20m
 YCSB_BIG  ?= $(HOME)/index_research/workloads100m
 YCSB_IDX  ?= art fb hot
+build/ext/ycsb_gen: eval/ext/ycsb_gen.c
+	@mkdir -p build/ext
+	$(CC) -std=gnu11 -O2 -Wall -Wextra $< -o $@ -lm
 build/ext/keys: eval/ext/keys.c eval/workload.h
 	@mkdir -p build/ext
 	$(CC) -std=gnu11 -O2 -march=native -Wall -Wextra -Isrc -Ieval $< -o $@ -lm

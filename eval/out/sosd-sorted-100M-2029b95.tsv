@@ -1,0 +1,19 @@
+# The same keys inserted in ascending order (keys --sosd ... --sorted), as timestamps arrive; the queries as in sosd-100M-2029b95.tsv.
+# alex+(half): the lower half bulk-loaded, then the upper half inserted in order (load: those inserts); the others insert every key in order.
+# alex+(half) loses keys here: every insert accepted, then 117131 of 8M lookups (books), 157 (osm), 16 (fb) miss; a standalone bulk-load, insert, look-up of every key finds 1911963 (books), 2077, 420 missing.
+data	index	keys	load	C1	C16	A1	A16	E1	E16	MB
+books	zloc+key	100000000	19.33	6.898	75.16	6.229	66.96	2.599	31.22	3143
+books	art	100000000	8.73	3.687	52.44	3.392	32.28	-	-	4577
+books	fb	100000000	21.18	4.696	49.38	4.365	47.78	1.577	20.40	2569
+books	hot	100000000	7.94	5.724	55.62	4.604	49.93	0.982	12.49	2829
+books	alex+(half)	100000000	5.60	9.783	88.49	9.028	81.03	-	-	3958
+osm	zloc+key	100000000	15.76	5.918	62.37	5.374	51.37	3.279	30.23	3089
+osm	art	100000000	7.63	3.812	51.51	3.457	41.46	-	-	4568
+osm	fb	100000000	20.82	4.576	52.91	4.124	46.23	1.751	22.84	2569
+osm	hot	100000000	7.64	5.314	52.44	4.203	45.89	0.935	11.93	2823
+osm	alex+(half)	100000000	7.01	4.277	49.18	4.051	31.45	-	-	4270
+fb	zloc+key	100000000	15.95	6.365	57.26	5.913	57.71	4.215	35.81	3075
+fb	art	100000000	7.55	3.554	48.12	3.072	40.75	-	-	4673
+fb	fb	100000000	20.46	4.506	58.43	4.213	49.56	1.777	23.22	2569
+fb	hot	100000000	8.02	5.614	51.67	4.507	47.61	0.893	10.70	2865
+fb	alex+(half)	100000000	7.11	3.955	40.80	3.692	41.06	-	-	4269

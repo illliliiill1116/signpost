@@ -12,7 +12,7 @@
  * (uniform, zipf, then per thread count), workload A Mops (1 thread, then per thread count), and the
  * resident memory the loaded index added (MB).
  *
- * --ycsb: YCSB's own workloads instead (keys --ycsb ... --ycsb-a --ycsb-c --ycsb-e): after the load,
+ * --ycsb: YCSB's workloads instead (keys --ycsb ... --ycsb-a --ycsb-c --ycsb-e): after the load,
  * C (c.bin, reads), A (a.bin) and E (e.bin: scans of 1..100 keys, 5% inserts), each on one thread and
  * on each thread count; E's operations are cut in one part per run, so that every insert is of a new
  * key. One TSV line: index, keys, load, C per run, A per run, E per run (Mops), MB.
@@ -23,6 +23,12 @@
  * scan reads no records on either side (the external scans count TIDs; signpost copies key/pointer pairs).
  * Every binary links jemalloc, as IndexResearch does.
  *
+ * --lat (with --ycsb): the time of every operation instead of the rates, as percentiles. The load is timed
+ * insert by insert (one thread); then C, A and E run on one thread and on each thread count, as above,
+ * with reads, updates, scans and inserts kept apart. A "timer" row times nothing on every thread at once:
+ * the floor the clock and the machine (interrupts, the hypervisor) put under every other row. One TSV
+ * line per phase and kind: index, phase, op, threads, count, then p50 p90 p99 p99.9 p99.99 max in ns.
+ *
  * -DXB_ALEX / -DXB_LIPP: the concurrent learned indexes of GRE (ALEX+, LIPP+; GRE's src/competitor on the
  * include path), with the same records. Learned indexes are built from sorted keys: XB_BULK=f bulk-loads
  * the first f of load.bin (sorted) and inserts the rest one by one, and load is then the rate of those
@@ -31,6 +37,7 @@
  * livelock once keys have been inserted after its bulk load (range_scan_by_size retries on a leaf lock
  * that is never released), as ART-OLC's do on some data.
  */
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -69,9 +76,20 @@ struct idx_t {
 };
 
 struct rec_t { uint64_t key, value; };
+/* XB_POOL=n: the records (16 bytes, for every index) come from n made and touched before the load, so
+ * that no page fault of the harness's own memory lands in a timed operation (--lat); past n, malloc again.
+ * No index under test frees a record it replaces, so pool memory is never passed to free. */
+static rec_t *pool;
+static size_t pool_n;
+static std::atomic<size_t> pool_at{0};
+static void *rec_mem()
+{
+    size_t i = pool_n ? pool_at.fetch_add(1, std::memory_order_relaxed) : 0;
+    return i < pool_n ? (void *)&pool[i] : malloc(sizeof(rec_t));
+}
 static rec_t *rec(uint64_t k, uint64_t v)
 {
-    rec_t *r = (rec_t *)malloc(sizeof *r);
+    rec_t *r = (rec_t *)rec_mem();
     r->key = k;
     r->value = v;
     return r;
@@ -179,7 +197,8 @@ struct ext_idx : idx_t {
     explicit ext_idx(INDEX_TYPE t) : x(IndexFactory<uint64_t, uint64_t>::get_index(t)) {}
     static Index<uint64_t, uint64_t>::KVType *kv(uint64_t k, uint64_t v)
     {
-        auto *r = (Index<uint64_t, uint64_t>::KVType *)malloc(sizeof(Index<uint64_t, uint64_t>::KVType));
+        static_assert(sizeof(Index<uint64_t, uint64_t>::KVType) == sizeof(rec_t), "a record is 16 bytes");
+        auto *r = (Index<uint64_t, uint64_t>::KVType *)rec_mem();
         r->key = k;
         r->value = v;
         return r;
@@ -246,6 +265,64 @@ static double reads(idx_t *ix, const std::vector<uint64_t> &q, size_t n, int thr
 
 #define UPDATE_BIT ((uint64_t)1 << 63)
 
+/* --lat: per-thread histograms of nanoseconds, 16 sub-buckets per power of two (about 6% wide) */
+struct lat_t {
+    std::vector<uint64_t> b = std::vector<uint64_t>(64 * 16);
+    uint64_t n = 0, max = 0;
+    static unsigned at(uint64_t ns) {
+        if (ns < 16) return (unsigned)ns;
+        unsigned e = 63 - (unsigned)__builtin_clzll(ns);                /* >= 4 */
+        return (e - 3) * 16 + (unsigned)((ns >> (e - 4)) & 15);
+    }
+    static uint64_t low(unsigned i) { return i < 16 ? i : (16 + (uint64_t)(i & 15)) << (i / 16 - 1); }
+    void add(uint64_t ns) { b[at(ns)]++; n++; if (ns > max) max = ns; }
+    void merge(const lat_t &o) { for (size_t i = 0; i < b.size(); i++) b[i] += o.b[i]; n += o.n; max = std::max(max, o.max); }
+    uint64_t pct(double p) const {
+        uint64_t want = (uint64_t)(p / 100 * (double)n), s = 0;
+        for (unsigned i = 0; i < b.size(); i++) if ((s += b[i]) > want) return low(i);
+        return max;
+    }
+};
+static inline uint64_t ns_now() { return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count(); }
+static void lat_row(const std::string &name, const char *phase, const char *op, int threads, const lat_t &l)
+{
+    if (!l.n) return;
+    printf("%s\t%s\t%s\t%d\t%llu", name.c_str(), phase, op, threads, (unsigned long long)l.n);
+    for (double p : {50.0, 90.0, 99.0, 99.9, 99.99}) printf("\t%llu", (unsigned long long)l.pct(p));
+    printf("\t%llu\n", (unsigned long long)l.max);
+    fflush(stdout);
+}
+/* phase: 0 timer, 1 C, 2 A, 3 E; e[from, to) on `threads` threads, contiguous slices; one row per kind */
+static void lat_run(idx_t *ix, const std::string &name, int phase, const std::vector<uint64_t> &e, size_t from, size_t to, int threads)
+{
+    static const char *ph[] = {"timer", "C", "A", "E"};
+    std::vector<lat_t> l0(threads), l1(threads);                   /* reads or scans; updates or inserts */
+    std::vector<std::thread> th;
+    size_t n = to - from;
+    for (int i = 0; i < threads; i++)
+        th.emplace_back([&, i] {
+            size_t lo = from + n / threads * i, hi = i == threads - 1 ? to : lo + n / threads;
+            uint64_t s = 0, v;
+            for (size_t k = lo; k < hi; k++) {
+                uint64_t x = e[k], t0 = ns_now();
+                bool w = phase != 1 && (x & UPDATE_BIT);
+                if (phase == 0) s += x;
+                else if (phase == 1) s += ix->get(x, v);
+                else if (phase == 2) { if (w) ix->upd(x & ~UPDATE_BIT, k); else s += ix->get(x, v); }
+                else if (w) ix->put(x & ~UPDATE_BIT, k);
+                else s += (uint64_t)ix->scan(x & (((uint64_t)1 << 56) - 1), (int)(x >> 56));
+                (w ? l1 : l0)[i].add(ns_now() - t0);
+            }
+            __atomic_fetch_add(&sink, s, __ATOMIC_RELAXED);
+        });
+    for (auto &t : th) t.join();
+    lat_t a, b;
+    for (int i = 0; i < threads; i++) { a.merge(l0[i]); b.merge(l1[i]); }
+    static const char *op0[] = {"none", "read", "read", "scan"}, *op1[] = {"-", "-", "update", "insert"};
+    lat_row(name, ph[phase], op0[phase], threads, a);
+    lat_row(name, ph[phase], op1[phase], threads, b);
+}
+
 /* YCSB A: a[0, n) on `threads` threads, contiguous slices; Mops */
 static double mixed(idx_t *ix, const std::vector<uint64_t> &a, int threads)
 {
@@ -294,7 +371,7 @@ int main(int argc, char **argv)
 {
     std::string name, dir;
     std::vector<int> ts = {8, 16};
-    bool ycsb = false;
+    bool ycsb = false, lat = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--index") && i + 1 < argc) name = argv[++i];
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
@@ -302,21 +379,42 @@ int main(int argc, char **argv)
             ts.clear();
             for (char *p = argv[++i]; *p; ) { ts.push_back((int)strtol(p, &p, 10)); if (*p == ',') p++; }
         } else if (!strcmp(argv[i], "--ycsb")) ycsb = true;
-        else { fprintf(stderr, "usage: xbench --index NAME --dir DIR [--threads 8,16] [--ycsb]\n"); return 2; }
+        else if (!strcmp(argv[i], "--lat")) lat = true;
+        else { fprintf(stderr, "usage: xbench --index NAME --dir DIR [--threads 8,16] [--ycsb [--lat]]\n"); return 2; }
     }
     auto keys = load(dir + "/load.bin");
+    if (getenv("XB_POOL") && (pool_n = (size_t)atoll(getenv("XB_POOL")))) {
+        pool = (rec_t *)malloc(pool_n * sizeof *pool);
+        memset((void *)pool, 0, pool_n * sizeof *pool);
+    }
     double m0 = rss_mb();
     idx_t *ix = make(name);
     double frac = getenv("XB_BULK") ? atof(getenv("XB_BULK")) : 0;   /* the share bulk-loaded (learned indexes) */
     size_t from = 0, nbulk = (size_t)(frac * (double)keys.size());
     double t0 = now();
     if (nbulk && ix->bulk(keys.data(), nbulk) && (from = nbulk) < keys.size()) t0 = now();
-    for (size_t i = from; i < keys.size(); i++) ix->put(keys[i], keys[i]);
+    lat_t ll;
+    if (lat) for (size_t i = from; i < keys.size(); i++) { uint64_t a = ns_now(); ix->put(keys[i], keys[i]); ll.add(ns_now() - a); }
+    else for (size_t i = from; i < keys.size(); i++) ix->put(keys[i], keys[i]);
     double loadm = (double)(from < keys.size() ? keys.size() - from : keys.size()) / (now() - t0) / 1e6;
     double mem = rss_mb() - m0;
     size_t nkeys = keys.size();
     std::vector<uint64_t>().swap(keys);                     /* 8 bytes a key: room for the runs at 100M */
 
+    if (ycsb && lat) {
+        auto qc = load(dir + "/c.bin"), qa = load(dir + "/a.bin"), qe = load(dir + "/e.bin");
+        lat_row(name, "load", "insert", 1, ll);
+        reads(ix, qc, qc.size() / 4, 1);                    /* warm-up, as below */
+        std::vector<int> all = {1};
+        all.insert(all.end(), ts.begin(), ts.end());
+        for (int t : all) lat_run(ix, name, 0, qc, 0, qc.size(), t);
+        for (int t : all) lat_run(ix, name, 1, qc, 0, qc.size(), t);
+        for (int t : all) lat_run(ix, name, 2, qa, 0, qa.size(), t);
+        size_t per = qe.size() / all.size();                /* one part per run: every insert of a new key */
+        for (size_t i = 0; i < all.size(); i++)
+            lat_run(ix, name, 3, qe, per * i, i + 1 == all.size() ? qe.size() : per * (i + 1), all[i]);
+        return (int)(sink & 0);
+    }
     if (ycsb) {
         auto qc = load(dir + "/c.bin"), qa = load(dir + "/a.bin"), qe = load(dir + "/e.bin");
         reads(ix, qc, qc.size() / 4, 1);                    /* warm-up (a model learns from it) */

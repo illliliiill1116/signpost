@@ -2,7 +2,7 @@
 
 Two machines. **`epyc-7402/`** is a two-socket server, 2x AMD EPYC 7402 (Zen 2, 48 cores, no AVX-512;
 [its README](epyc-7402/README.md)), bare metal, the code of 2026-12-16: two rounds that mostly agree within
-1-2%. Read it first. Every other file is from the desktop below, on earlier code.
+1-2%. Read it first. Every other file is from the desktop below.
 
 | file | what |
 |---|---|
@@ -16,7 +16,7 @@ These runs predate the update lock: their A columns at 24 and 48 threads are the
 `update-lock/` shows 1.5 and 2.4 times lower. On this CPU HOT is slowed by PEXT (microcoded on Zen 2), and
 one thread runs at about half the desktop's speed (boost off, and half the memory on the other socket).
 
-The desktop: AMD Ryzen 7 9800X3D (8 cores, 16 threads), WSL2, 2026-10 to 2026-11. Throughput
+The desktop: AMD Ryzen 7 9800X3D (8 cores, 16 threads), WSL2, 2026-10 to 2026-12. Throughput
 is in millions of operations per second (Mops), memory in MB of resident set. Runs on this machine vary by
 5-30% from one boot to the next (HOT itself moved by up to 30%): compare rows of one file, which were run
 together, not numbers across files.
@@ -26,12 +26,17 @@ index compares keys there when it must. `zloc+key` is signpost with the zloc mod
 from records (`sp_new` with `key_of`). A tree of 8-byte keys held in its leaves (the `zloc` rows of
 `tails-20M.tsv`) is a different contract and is compared only with itself.
 
-Leaf tails (2026-11-10, [docs/leaf.md](../../docs/leaf.md)) came after every file here except
-`tails-20M.tsv`. They raised signpost's load by 35-50% and left gets and updates flat; `tails-20M.tsv`
-has the before and after side by side. The 100M and string tables were not run again since.
+The files named `-2029b95` are of the current code, with leaf tails and the update lock. Every other
+file is older. Leaf tails ([docs/leaf.md](../../docs/leaf.md)) raised signpost's load by 35-50% and left
+gets and updates flat, and `tails-20M.tsv` has the before and after side by side.
 
 | file | what | when |
 |---|---|---|
+| `str-real-2029b95.tsv` | real strings (URLs, titles), 10M keys, at 2029b95: ART-OLC, FB+-tree, HOT, `nop`, `zloc` | 2026-12-16 |
+| `sosd-100M-2029b95.tsv` | SOSD books, osm_cellids and fb, 100M keys, at 2029b95, with the learned index ALEX+ | 2026-12-16 |
+| `sosd-sorted-100M-2029b95.tsv` | the same keys inserted in ascending order (ALEX+: the upper half after a bulk load of the lower) | 2026-12-16 |
+| `lat-2029b95.tsv` | operation times (p50 to p99.99, max) of `zloc+key` and `nop+key` on YCSB 100M, books and fb, and in round 5 of ART-OLC, FB+-tree and HOT beside `zloc+key` | 2026-12-16 |
+| `ycsb-100M-2029b95.tsv` | the same at 2029b95 (leaf tails, the update lock), with `nop+key`; every index on the same boot | 2026-12-16 |
 | `ycsb-100M-key.tsv` | YCSB load, C (reads), A (50% updates), E (scans) at 1 and 16 threads, 100M keys: ART-OLC, FB+-tree, HOT, `zloc+key` | 2026-10-17 / 19 |
 | `ycsb-100M-uniform.tsv` | the same keys, uniform and zipfian reads at 1, 8 and 16 threads | 2026-10-19 |
 | `sosd-100M.tsv` | SOSD books and osm_cellids, 100M keys, the YCSB operations | 2026-10-18 / 19 |
@@ -43,7 +48,7 @@ has the before and after side by side. The 100M and string tables were not run a
 | `nop.tsv`, `zloc.tsv` (and `.txt`) | `make eval` output: landing quality per scenario | 2026-10-20 |
 
 How each was produced: [eval/README.md](../README.md) and the comment lines at the top of each file.
-The design notes in `docs/` cite result files of earlier versions; those are in the git history.
+The design notes in `docs/` quote measurements of earlier versions whose result files were not kept.
 
 ## In short
 
@@ -58,7 +63,7 @@ On the server (the update lock's numbers from `update-lock/`):
 - **Load**: behind ART on 8-byte keys (1.8 against 2.1) and behind FB+-tree on strings (URLs 0.49 against
   0.67). Memory as before: about 25% over ART and HOT on YCSB, level with them on strings.
 
-On the desktop (earlier code):
+On the desktop, the files before 2029b95 (the README's Benchmarks has the current code):
 
 - **8-byte keys and YCSB** (100M, records for everyone): `zloc+key` has the fastest reads, updates and
   scans of the four at 1 and 16 threads (C1 7.2-7.6 against HOT 5.8 and ART 5.7; E16 29 against FB+-tree

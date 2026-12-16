@@ -1,0 +1,33 @@
+diff --git a/GoogleBTree/btree.h b/GoogleBTree/btree.h
+index 49310a2..4b44231 100644
+--- a/GoogleBTree/btree.h
++++ b/GoogleBTree/btree.h
+@@ -104,6 +104,7 @@
+ #include <stddef.h>
+ #include <string.h>
+ #include <sys/types.h>
++#include <cstdint>
+ #include <algorithm>
+ #include <functional>
+ #include <iostream>
+@@ -1406,7 +1407,7 @@ class btree : public Params::key_compare {
+   // Note: We insist on kTargetValues, which is computed from
+   // Params::kTargetNodeSize, must fit the base_fields::field_type.
+   COMPILE_ASSERT(kNodeValues <
+-                 (1 << (8 * sizeof(typename base_fields::field_type))),
++                 (1ULL << (8 * sizeof(typename base_fields::field_type))),
+                  target_node_size_too_large);
+ 
+   // Test the assumption made in setting kNodeValueSpace.
+diff --git a/HOT/include/hot/rowex/HOTRowex.hpp b/HOT/include/hot/rowex/HOTRowex.hpp
+index ac38163..d56c1cc 100644
+--- a/HOT/include/hot/rowex/HOTRowex.hpp
++++ b/HOT/include/hot/rowex/HOTRowex.hpp
+@@ -48,7 +48,6 @@ template<typename ValueType, template <typename> typename KeyExtractor> HOTRowex
+ }
+ 
+ template<typename ValueType, template <typename> typename KeyExtractor> HOTRowex<ValueType, KeyExtractor> & HOTRowex<ValueType, KeyExtractor>::operator=(HOTRowex && other) {
+-	mMemoryReclamation = other.mMemoryReclamation;
+ 	mRoot = other.mRoot;
+ 	other.mRoot = {};
+ 	return *this;
