@@ -42,7 +42,8 @@
  *   SP_FEAT_HUGEPAGE  1  ask for transparent huge pages for the node arena (madvise; chunks are 2 MB)
  *   SP_NODE_SIZE 2048  bytes per node
  *   SP_ARENA_BITS  25  nodes are named by SP_ARENA_BITS-bit indices; the arena hands out at most 2^bits
- *   SP_MAX_THREADS 128 threads that may use the index at the same time (EBR slots)
+ *   SP_MAX_THREADS 1024 threads that may use the index at the same time (EBR slots: 64 bytes each,
+ *                  and the epoch scan reads only as many as were ever claimed)
  *   SP_EBR_SCAN     64 retires between attempts to advance the epoch and reclaim
  */
 #ifndef SP_CONFIG_H
@@ -181,7 +182,7 @@
 #endif
 
 #ifndef SP_MAX_THREADS
-#define SP_MAX_THREADS 128
+#define SP_MAX_THREADS 1024
 #endif
 
 #ifndef SP_EBR_SCAN

@@ -112,8 +112,8 @@ banana 7
 ## Rules
 
 - **Threads.** Any thread may call `sp_get`, `sp_put`, `sp_del`, `sp_scan` and `sp_retire` at any time,
-  on the same tree, with no lock of its own. At most 128 threads may use signpost at the same time
-  (`SP_MAX_THREADS`).
+  on the same tree, with no lock of its own. At most 1024 threads may use signpost at the same time
+  (`SP_MAX_THREADS`). A thread keeps its place from its first call until it exits.
 - **A record's key never changes** while its value is in the tree. `key_of(val)` must return the key the
   value was put under.
 - **Replaced and deleted records go to `sp_retire`.** Another thread may still be reading one, so do not
