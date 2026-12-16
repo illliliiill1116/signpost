@@ -87,6 +87,7 @@ static void *rec_mem()
     size_t i = pool_n ? pool_at.fetch_add(1, std::memory_order_relaxed) : 0;
     return i < pool_n ? (void *)&pool[i] : malloc(sizeof(rec_t));
 }
+#if defined(XB_LEARNED) || defined(XB_SIGNPOST)         /* IndexResearch's indexes make theirs in kv() */
 static rec_t *rec(uint64_t k, uint64_t v)
 {
     rec_t *r = (rec_t *)rec_mem();
@@ -94,6 +95,7 @@ static rec_t *rec(uint64_t k, uint64_t v)
     r->value = v;
     return r;
 }
+#endif
 
 #if XB_LEARNED
 typedef std::pair<uint64_t, uint64_t> kv_t;
