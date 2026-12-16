@@ -50,6 +50,7 @@ static int node_read(sp_t *t, node_t *n, hint_node_t *out, int ends)
         if (ends && num && level == 0) {
             if (sorted != num) {                /* a tail (node.h): its ends are its first and last entries once it is settled */
                 if (!vl_upgrade(&n->ctrl, v)) return 0;
+                node_leaf_quiesce(n);
                 node_leaf_settle(n, t->kf);
                 vl_unlock(&n->ctrl);
                 continue;

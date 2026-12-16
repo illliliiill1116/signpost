@@ -16,18 +16,25 @@ static inline int lock_path(node_t **path, const uint64_t *versions, int top)
 {
     int level = top;
     while (level >= 0 && vl_upgrade(&path[level]->ctrl, versions[level])) level--;
-    if (level < 0) return 1;
+    if (level < 0) {
+        node_leaf_quiesce(path[0]);                       /* an update in progress finishes first (node/layout.h) */
+        return 1;
+    }
     for (int i = top; i > level; i--) vl_abort(&path[i]->ctrl, versions[i]);   /* unchanged: give them back as they were */
     vl_wait(&path[level]->ctrl);
     return 0;
 }
 
 /* lock locks[0..count) with the versions seen[], in that order: all (1) or none (0, having waited for the one that was taken) */
+_Static_assert(offsetof(node_t, ctrl) == 0, "lock_nodes: a lock is its node");
 static inline int lock_nodes(vlock_t **locks, const uint64_t *seen, int count)
 {
     int locked = 0;
     while (locked < count && vl_upgrade(locks[locked], seen[locked])) locked++;
-    if (locked == count) return 1;
+    if (locked == count) {
+        for (int i = 0; i < count; i++) node_leaf_quiesce((node_t *)locks[i]);   /* ctrl is a node's first field */
+        return 1;
+    }
     for (int i = 0; i < locked; i++) vl_abort(locks[i], seen[i]);
     vl_wait(locks[locked]);
     return 0;

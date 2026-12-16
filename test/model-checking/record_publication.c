@@ -6,10 +6,10 @@
  *
  *   inserter   write a record, lock the leaf with the version it read, insert the value
  *              (node_leaf_append, src/node/settle.h, as put.c does), unlock.
- *   updater    write a record, lock, replace the value, and give the version back as it was: a quiet
- *              update, as put.c's leaf_put makes it (its two lines are mirrored here: leaf_put is static
- *              there). Readers of the leaf are not sent back, so they may read the new value under the
- *              old version.
+ *   updater    write a record, take the leaf's update lock, check the version is unchanged, replace the
+ *              value, give the lock back, as put.c's leaf_put does (its lines are mirrored here: leaf_put
+ *              is static there). The version is never written, so readers of the leaf may read the new
+ *              value under the old version.
  *   reader     what leaf_get (src/tree/get.c) does: read the version, the value with acquire, validate;
  *              then, as its caller, read the record.
  */
@@ -46,13 +46,11 @@ static void *updater(void *argument)
     (void)argument;
     uint64_t value = make_record(2);
     uint64_t v     = vl_load(&leaf->ctrl);
-    if (!vl_upgrade(&leaf->ctrl, v)) return NULL;
-    if (leaf->num == 1) {
-        SP_WR_REL(node_vals(leaf, NULL)[0].val, value);      /* as leaf_put's quiet update */
-        vl_abort(&leaf->ctrl, v);
-    } else {
-        vl_unlock(&leaf->ctrl);
-    }
+    if ((v & VL_WRITER) || SP_RD(leaf->num) != 1) return NULL;   /* its search found the key under v */
+    node_ulock_take(leaf);
+    if (__atomic_load_n(&leaf->ctrl, __ATOMIC_SEQ_CST) == v)
+        SP_WR_REL(node_vals(leaf, NULL)[0].val, value);      /* as leaf_put's update */
+    node_ulock_give(leaf);
     return NULL;
 }
 

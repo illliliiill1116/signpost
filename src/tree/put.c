@@ -12,29 +12,38 @@ enum { LEAF_FULL = -2 };
  * under, which makes what it found exact: the key's entry, or that the leaf does not hold it. An insert
  * then goes after the leaf's last entry (node.h, a leaf's tail): no place is looked for, nothing moves,
  * and no other record is read under the lock.
+ *
+ * An update takes the leaf's update lock instead of its version (node/layout.h, node_ulock): it stores one
+ * value, and the version, whose cache line every operation on the leaf reads, is not written at all.
+ * Readers see the value old or new and are not sent back. Under updates of a few hot keys from many
+ * cores, locking the version made that line move between cores, and sockets, at every update: on two
+ * sockets that cost 2.4 times the throughput of YCSB A at 48 threads (eval/out/epyc-7402).
  */
 static inline __attribute__((always_inline)) int leaf_put(const sp_kfn_t *kf, node_t *leaf, uint64_t v, sp_key_t key, uint64_t val, uint64_t *old)
 {
     uint32_t num = node_clamp_num(SP_RD(leaf->num), kf);
     uint32_t pos = node_leaf_find_opt(leaf, v, num, key, kf);
     if (pos == SP_RESTART) return LEAF_RETRY;
-    int found = pos < num;
-    if (!found && num >= node_leaf_cap(kf)) return vl_valid(&leaf->ctrl, v) ? LEAF_FULL : LEAF_RETRY;
+    if (pos < num) {                                      /* an update */
+        if (v & VL_WRITER) return LEAF_RETRY;
+        node_ulock_take(leaf);
+        if (__atomic_load_n(&leaf->ctrl, __ATOMIC_SEQ_CST) != v) {
+            node_ulock_give(leaf);
+            vl_wait(&leaf->ctrl);
+            return LEAF_RETRY;
+        }
+        SP_ASSERT(node_covers(leaf, key));
+        if (old) *old = SP_RD(node_vals(leaf, kf)[pos].val);   /* the replaced value (its record: sp_retire) */
+        SP_WR_REL(node_vals(leaf, kf)[pos].val, val);
+        node_ulock_give(leaf);
+        return 0;
+    }
+    if (num >= node_leaf_cap(kf)) return vl_valid(&leaf->ctrl, v) ? LEAF_FULL : LEAF_RETRY;
     if (!vl_upgrade(&leaf->ctrl, v)) {
         vl_wait(&leaf->ctrl);
         return LEAF_RETRY;
     }
     SP_ASSERT(node_covers(leaf, key));
-    if (found) {
-        if (old) *old = node_vals(leaf, kf)[pos].val;     /* the replaced value (its record: sp_retire) */
-        SP_WR_REL(node_vals(leaf, kf)[pos].val, val);
-        /* A quiet update: only the value changed, one atomic store, so the version goes back as it was and
-         * optimistic readers of the leaf (which see the value old or new) are not sent back. Under a skewed
-         * update-heavy load every update of a hot leaf would otherwise restart all its readers (Masstree
-         * updates values the same way). */
-        vl_abort(&leaf->ctrl, v);
-        return 0;
-    }
     node_leaf_append(leaf, key, val, kf);
     vl_unlock(&leaf->ctrl);
     return 1;

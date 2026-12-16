@@ -117,7 +117,8 @@ void arena_free(node_t *n)
     free((void *)lo);
     free((void *)hi);
 #if SP_CHECKS
-    for (size_t i = 0; i < (SP_NODE_SIZE - SP_HDR) / 8; i++) SP_WR(n->body[i], 0xDEADDEADDEADDEADull);   /* heads, values, keys: nonsense; a pointer faults */
+    /* heads, values, keys: nonsense; a pointer faults. Not the last word, a leaf's update lock: it must stay 0 */
+    for (size_t i = 0; i < (SP_NODE_SIZE - SP_HDR) / 8 - 1; i++) SP_WR(n->body[i], 0xDEADDEADDEADDEADull);
     SP_WR(n->num, 0xBAD);
 #endif
     SP_WR(n->level, SP_LEVEL_DEAD);

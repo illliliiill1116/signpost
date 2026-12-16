@@ -3,7 +3,7 @@
  *
  * Memory layout (SP_NODE_SIZE bytes):
  *
- *     leaf:      [ header | tags[cap] (pad to 8) | heads[cap] (w bytes each) | vals[cap] ]
+ *     leaf:      [ header | tags[cap] (pad to 8) | heads[cap] (w bytes each) | vals[cap] | ... | update lock ]
  *     internal:  [ header | keys[SP_ICAP] | heads[SP_ICAP] | kids[SP_ICAP] ]
  *
  * A leaf's head width w is the tree's: 8 bytes for a tree of 8-byte keys (its heads are its keys), and
@@ -160,6 +160,46 @@ static inline void node_init(node_t *n, unsigned level, sp_key_t lo, sp_key_t hi
 static inline int node_covers(const node_t *n, sp_key_t key)
 {
     return sp_key_le(n->lo, key) && sp_key_lt(key, n->hi);
+}
+
+/*
+ * A leaf's update lock, its last word (past the values: a leaf of SP_NODE_SIZE bytes leaves it free).
+ * An update of a value takes it instead of the leaf's version (tree/put.c, leaf_put), because the version
+ * shares the header's cache line, which every operation on the leaf reads: locking it at every update
+ * made that line move between cores, and sockets, under updates of a few hot keys. The update holds the
+ * lock, checks that the version is still the one its search ran under, and stores the value. A writer
+ * that moves or removes a leaf's entries locks the version, then waits for the update lock to be free
+ * (node_leaf_quiesce). An update that saw the version unchanged holds the lock before the writer looks at
+ * it, so the writer waits for the store and moves the new value; one that came later sees the version
+ * locked or changed and retries (node_leaf_quiesce says why). Inserts append past the entries in use
+ * and move none, so they need not wait. Readers never look at the update lock: they see the value old
+ * or new. Freed nodes keep the word 0 (mem/arena.c).
+ */
+_Static_assert(SP_HDR + SP_LEAF_VALS_OFF(8) + SP_LEAF_CAP(8) * sizeof(slot_t) <= SP_NODE_SIZE - 8 &&
+               SP_HDR + SP_LEAF_VALS_OFF(SP_REC_W) + SP_LEAF_CAP(SP_REC_W) * sizeof(slot_t) <= SP_NODE_SIZE - 8 &&
+               SP_HDR + SP_KIDS_OFF + SP_ICAP * sizeof(slot_t) <= SP_NODE_SIZE - 8,
+               "a node's last word must be free: a leaf's update lock");
+static inline uint64_t *node_ulock(node_t *n) { return (uint64_t *)((char *)n + SP_NODE_SIZE - sizeof(uint64_t)); }
+
+/* take n's update lock (it is held for one store: spin) */
+static inline void node_ulock_take(node_t *n)
+{
+    uint64_t *u = node_ulock(n);
+    while (__atomic_exchange_n(u, 1, __ATOMIC_SEQ_CST))
+        while (__atomic_load_n(u, __ATOMIC_RELAXED)) SP_CPU_RELAX();
+}
+static inline void node_ulock_give(node_t *n) { __atomic_store_n(node_ulock(n), 0, __ATOMIC_RELEASE); }
+
+/*
+ * n's version is locked by the caller, who will move or remove n's entries: let an update in progress
+ * finish. An RMW, not a load: it reads the lock's latest value, so either it sees an update's hold (and
+ * waits), or the update's exchange comes after it in the lock's order, reads from it, and so sees the
+ * version this caller locked. (Such writers are rare; the RMW costs them little.)
+ */
+static inline void node_leaf_quiesce(node_t *n)
+{
+    if (SP_RD(n->level) != 0) return;
+    while (__atomic_fetch_or(node_ulock(n), 0, __ATOMIC_SEQ_CST)) SP_CPU_RELAX();
 }
 
 #endif

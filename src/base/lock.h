@@ -81,7 +81,7 @@ typedef uint64_t vlock_t;
 /*
  * Backoff bounds for the spinning paths, in SP_CPU_RELAX() iterations. A pause is long on recent cores
  * (~21 ns on Zen 5, ~40 cycles and up on Intel since Skylake), and the lock most waits are for is held
- * for one value store (a quiet update) or one leaf insert, so the first waits are short. Measured on
+ * for one leaf insert or a few moved entries, so the first waits are short. Measured on
  * YCSB A, whose hottest key takes 12% of the operations: 64..1024 -> 4..256 gave +9% at 8 threads,
  * +7% at 16 (2026-10-03).
  */
@@ -177,8 +177,9 @@ static inline uint64_t vl_unlocked(uint64_t v) { return (v | VL_WRITER) + 1; }
  * validated across the lock/abort window saw nothing change, and they would be
  * right. Saves needless restarts when a multi-node lock attempt fails half way.
  * The one modification allowed: single atomic stores that change no key, count
- * or position (a quiet update of a value, put.c); a
- * reader sees each such word old or new, and everything else as it was.
+ * or position; a reader sees each such word old or new, and everything else as
+ * it was. (Updates of values once used this, as Masstree does; they now take a
+ * leaf's update lock and leave the version alone: node/layout.h.)
  */
 static inline void vl_abort(vlock_t *l, uint64_t v)
 {

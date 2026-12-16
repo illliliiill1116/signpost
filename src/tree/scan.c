@@ -14,6 +14,7 @@ static __attribute__((noinline)) int scan_settle(node_t *leaf, uint64_t *v, cons
         vl_wait(&leaf->ctrl);
         return 0;
     }
+    node_leaf_quiesce(leaf);
     node_leaf_settle(leaf, kf);             /* locked with the version the leaf was reached under: a leaf of this tree */
     vl_unlock(&leaf->ctrl);
     *v = vl_unlocked(*v);

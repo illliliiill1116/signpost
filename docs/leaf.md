@@ -318,6 +318,44 @@ count of sorted entries takes two bytes of the header that `pfx` and `level` gav
 not run again. On 2026-10-19 FB+-tree loaded the URLs at 1.68 Mops (1 thread) and 18.8 (16 threads): the
 URL load is likely still below it.
 
+## Updates that leave the version alone (2026-12-16)
+
+**Found on two sockets.** On a two-socket 2x AMD EPYC 7402 (`eval/out/epyc-7402/`), YCSB A at
+100M keys (half reads, half updates of zipfian keys) went down from 24 to 48 threads: 22 to 15 Mops, while
+FB+-tree went up to 37. `nop+key` fell the same way, so the tree, not the model. An update then locked the
+leaf's version (`vl_upgrade`), stored the value and gave the version back as it was (a "quiet update", as
+Masstree makes it): readers were not sent back, but the version shares the header's cache line, which
+every operation on the leaf reads, and two writes to it per update made that line travel between cores,
+and across the sockets, at every update of a hot leaf. FB+-tree's update is one CAS on the value's own slot
+and leaves the header alone.
+
+**A CAS on the slot is not enough here.** FB+-tree's values are pointers to records, unique, so a CAS cannot
+hit the wrong entry. signpost's values are any 64-bit word: a settle or a split moving entries while an
+update is about to CAS could let it write into a slot that now holds another key with an equal value.
+
+**The update lock.** A leaf's last word (free: 16 bytes are left over past the values of a 2 KB leaf) is a
+lock for updates only (`src/node/layout.h`). An update takes it, checks the version is still the one its
+search ran under, stores the value and gives the lock back; the version is not written. A writer that
+moves or removes entries (split, shift, settle, delete, unlink) locks the version as before, then waits
+for the update lock to be free with an RMW (`node_leaf_quiesce`): either it sees an update's hold, or the
+update's exchange reads from its RMW and so sees the version locked. Inserts append and move nothing, so
+they do not wait. Readers never look at the lock. GenMC checks it (`test/model-checking/update_lock.c`,
+with weakenings that must be caught), as do the linearizability suite and tsan.
+
+**Measured** on the same machine, the build before and with the lock interleaved, three runs each, YCSB
+100M, memory interleaved over both sockets (Mops):
+
+| | C1 | C48 | A1 | A24 | A48 | E48 |
+|---|---|---|---|---|---|---|
+| version lock | 2.27 | 105.1 | 1.79 | 21.9 | 15.3 | 47.5 |
+| update lock | 2.27 | 105.0 | 1.75 | 33.6 | 36.4 | 50.0 |
+| FB+-tree | 1.39 | 62.4 | 1.20 | 24.3 | 37.0 | 28.6 |
+
+A at 48 threads 2.4 times as fast, level with FB+-tree; on one socket with its own memory A24 32.9 to 46.4
+(ART 40.0); on the Common Crawl URLs A48 13.4 to 28.3 (FB+-tree 30.9). Reads and scans unchanged, one-thread
+updates 2% slower (one more atomic exchange). `nop+key` with the lock: A48 14.4 to 38.3.
+Raw runs: `eval/out/epyc-7402/update-lock/`.
+
 ## Tried and not kept: a key's slot by interpolation (2026-10-18)
 
 A bound per leaf, and a get that interpolates the key's slot and reads the heads around the guess

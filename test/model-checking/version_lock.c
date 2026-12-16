@@ -6,7 +6,7 @@
  *
  *   writers   two threads, each: read the version, take the lock with it (vl_upgrade; on failure, give up),
  *             write both data words with the new value, vl_unlock. One of them instead makes a quiet
- *             update (vl_abort: one word changed, the version given back as it was), as put.c does.
+ *             update (vl_abort: one word changed, the version given back as it was), which lock.h allows.
  *   reader    read the version, both words, validate: if valid, the words must be equal (no torn write
  *             seen), and the quiet update's word may be old or new.
  */

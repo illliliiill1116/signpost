@@ -1,6 +1,22 @@
 # Results
 
-All runs on one machine: AMD Ryzen 7 9800X3D (8 cores, 16 threads), WSL2, 2026-10 to 2026-11. Throughput
+Two machines. **`epyc-7402/`** is a two-socket server, 2x AMD EPYC 7402 (Zen 2, 48 cores, no AVX-512;
+[its README](epyc-7402/README.md)), bare metal, the code of 2026-12-16: two rounds that mostly agree within
+1-2%. Read it first. Every other file is from the desktop below, on earlier code.
+
+| file | what |
+|---|---|
+| `epyc-7402/ycsb-100M.tsv` | YCSB 100M with records: load, C, A, E at 1, 24 and 48 threads; ART-OLC, FB+-tree, HOT, `nop+key`, `zloc+key` |
+| `epyc-7402/sosd-100M.tsv` | SOSD books and osm_cellids, 100M keys, the same operations (16M each) |
+| `epyc-7402/str-real.tsv` | Common Crawl URLs and Wikipedia titles, 10M keys sampled; with `nop` and `zloc` |
+| `epyc-7402/str-load.tsv` | the same strings loaded on 48 threads |
+| `epyc-7402/update-lock/` | the update lock (docs/leaf.md) against the version lock it replaced; one socket against two |
+
+These runs predate the update lock: their A columns at 24 and 48 threads are the version lock's, which
+`update-lock/` shows 1.5 and 2.4 times lower. On this CPU HOT is slowed by PEXT (microcoded on Zen 2), and
+one thread runs at about half the desktop's speed (boost off, and half the memory on the other socket).
+
+The desktop: AMD Ryzen 7 9800X3D (8 cores, 16 threads), WSL2, 2026-10 to 2026-11. Throughput
 is in millions of operations per second (Mops), memory in MB of resident set. Runs on this machine vary by
 5-30% from one boot to the next (HOT itself moved by up to 30%): compare rows of one file, which were run
 together, not numbers across files.
@@ -30,6 +46,19 @@ How each was produced: [eval/README.md](../README.md) and the comment lines at t
 The design notes in `docs/` cite result files of earlier versions; those are in the git history.
 
 ## In short
+
+On the server (the update lock's numbers from `update-lock/`):
+
+- **Reads** lead on every data set at every thread count: YCSB 100M C48 105 against ART's 80 (one thread:
+  level with ART on both sockets, 9% ahead on one socket with its own memory), SOSD one thread 22-54% ahead,
+  URLs and titles 25% ahead. `nop+key` reads at half of `zloc+key`'s: the lead is the model's.
+- **Updates under skew** (YCSB A): with the update lock 36 at 48 threads, level with FB+-tree (37), ART 15,
+  HOT 6.
+- **Scans**: YCSB E48 52 against FB+-tree's 29; on strings level with FB+-tree.
+- **Load**: behind ART on 8-byte keys (1.8 against 2.1) and behind FB+-tree on strings (URLs 0.49 against
+  0.67). Memory as before: about 25% over ART and HOT on YCSB, level with them on strings.
+
+On the desktop (earlier code):
 
 - **8-byte keys and YCSB** (100M, records for everyone): `zloc+key` has the fastest reads, updates and
   scans of the four at 1 and 16 threads (C1 7.2-7.6 against HOT 5.8 and ART 5.7; E16 29 against FB+-tree

@@ -8,9 +8,10 @@ The models compile the real headers and sources of `src/`. Only what a model can
 
 | model | checks | code under test |
 |---|---|---|
-| `version_lock.c` | a reader whose `vl_valid` succeeds saw no write half done; two writers and a quiet update race it | `src/base/lock.h` |
+| `version_lock.c` | a reader whose `vl_valid` succeeds saw no write half done; two writers and a write given back with `vl_abort` race it | `src/base/lock.h` |
 | `key_publication.c` | a key copy published into a node: a reader that compares the bytes behind a new separator pointer, with no validation in between (as `node_route_tie_` may), sees them written | `src/base/key.h` (`sp_key_wr`, `sp_key_rd`), `src/tree/keys.h` (`key_own`) |
-| `record_publication.c` | a value whose record its reader dereferences: after an insert, and after a quiet update that gives the version back unchanged | `src/node/settle.h` (`node_leaf_append`), `src/base/lock.h`; put.c's quiet update mirrored |
+| `record_publication.c` | a value whose record its reader dereferences: after an insert, and after an update, which does not write the version | `src/node/settle.h` (`node_leaf_append`), `src/node/layout.h` (the update lock); put.c's update mirrored |
+| `update_lock.c` | an update under a leaf's update lock, racing a writer that moves the entry: the update is neither lost nor written into the slot the entry left | `src/node/layout.h` (`node_ulock_take`, `node_ulock_give`, `node_leaf_quiesce`); put.c's update mirrored |
 | `epoch_reclamation.c` | nothing is freed while an operation that may read it runs: a reader inside `ebr_enter` / `ebr_exit`, a writer that retires and then reclaims | `src/mem/ebr.c` (compiled in), `src/mem/mem.h` (`ebr_enter`) |
 
 ## Memory models
@@ -36,10 +37,13 @@ A model that passes on broken code checks nothing. So `check.py` also runs each 
 | `unlock-relaxed`: `vl_unlock`'s store relaxed | passes | caught | caught |
 | `key-load-relaxed`: `sp_key_rd`'s pointer word relaxed | caught | caught | caught |
 | `key-store-relaxed`: `sp_key_wr`'s pointer word relaxed | caught | caught | caught |
+| `update-value-relaxed`: an update stores the value relaxed | caught | caught | caught |
+| `quiesce-by-load`: `node_leaf_quiesce` reads the update lock with an acquire load, not an RMW | passes | caught | caught |
+| `ulock-give-relaxed`: the update lock given back relaxed | passes | caught | caught |
 | `ebr-enter-unfenced`: `ebr_enter`'s seq_cst store and load as release and acquire | caught | caught | caught |
 | `free-an-epoch-early`: reclaim after one epoch, not two (a logic error) | caught | caught | caught |
 | `harmless-insert-value-relaxed`: `node_leaf_append` stores the value relaxed | passes | passes | passes |
-| `harmless-quiet-update-relaxed`: a quiet update stores the value relaxed | caught | passes | passes |
+| `harmless-ulock-take-acq-rel`: the update lock taken with an acq_rel exchange, not seq_cst | passes | passes | passes |
 
 What this shows:
 
@@ -49,11 +53,15 @@ What this shows:
   - Without the store's place in a single order with the reclaimer's loads, the reclaimer can miss a reader that has just entered and free what that reader then reads.
   - The linearizability suite never hit this window. GenMC finds it in under a second, under every model.
 - **A key copy needs the pointer word's release and acquire.** This is the race ThreadSanitizer found and 37db9ee fixed. Even under TSO it fails, because the bytes are plain stores that the compiler may move past a relaxed one.
-- **A value's release is not needed under C11, on either path.**
+- **A value's release is needed after an update, not after an insert.**
   - A reader dereferences a record only after `vl_valid` succeeds.
-  - **After an insert**, a successful validation means the reader read a version from after the insert's unlock (release), so it sees the record.
-  - **After a quiet update**, the version comes back unchanged. But a reader that read the new value synchronizes with `vl_upgrade`'s release fence through `vl_valid`'s acquire fence, so it sees the record written before the lock.
-  - The release on the value stays anyway. It is free on x86, and it is what ThreadSanitizer, which drops the lock's fences, sees. `src/node/mutate.h` says so.
+  - **After an insert**, a successful validation means the reader read a version from after the insert's unlock (release), so it sees the record. The value's own release is not needed there; it stays, free on x86, and is what ThreadSanitizer, which drops the lock's fences, sees.
+  - **After an update**, the version was never written, so nothing but the value's release orders the record before it. Without it the reader may find the record unwritten, under every model.
+- **The update lock needs `node_leaf_quiesce`'s RMW, but not on x86.**
+  - The updater takes the lock, then reads the version; the mover locks the version, then reads the lock. That is the store buffering pattern.
+  - With an RMW the mover reads the lock's latest value, so either it sees the update in progress or the update's exchange comes after it and sees the version locked. With a plain load, under RC11 and IMM, both can see the old state: the update lands in a slot the mover has already emptied.
+  - On x86 both sides are locked instructions, which drain the store buffer, so a load would do there. The RMW stays for the other memory models; a writer that moves entries pays it once.
+  - The exchange that takes the lock needs no seq_cst: the argument rests on the lock word's own order.
 
 ## Running it
 
@@ -76,4 +84,4 @@ docker run --rm -v $PWD:/w -w /w genmc/genmc genmc --imm -- -Isrc -Iinclude test
   - GenMC's C library has no `calloc`, and it takes no `memcpy` or `memcmp` of a length unknown at compile time, so byte loops stand in.
   - It has no thread-local structs, so `mem.c`'s per-thread state is reached through a thread-local pointer.
   - Its static and stack addresses do not fit a key's 55-bit pointer, so key bytes live on the heap, as the tree's own copies always do.
-  - put.c's quiet update is static in `leaf_put`, so its two lines are mirrored.
+  - put.c's update is static in `leaf_put`, so its lines are mirrored.

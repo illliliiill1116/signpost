@@ -80,6 +80,7 @@ static int leaf_del(sp_t *t, node_t *leaf, uint64_t v, sp_key_t key, uint64_t *o
         vl_wait(&leaf->ctrl);
         return LEAF_RETRY;
     }
+    node_leaf_quiesce(leaf);
     if (old) *old = node_vals(leaf, t->kf)[pos].val;
     node_remove_at(leaf, pos, t->kf);                   /* pos is exact: the version is what we read */
     vl_unlock(&leaf->ctrl);

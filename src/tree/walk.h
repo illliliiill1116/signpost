@@ -245,7 +245,7 @@ static inline node_t *land_leaf(sp_t *t, sp_key_t key, node_t *n, uint64_t *vers
 {
     if (!n) return NULL;
     uint64_t v = vl_load(&n->ctrl);
-    if (v & VL_WRITER) {            /* most locks are a quiet update or an insert: waiting once beats a descent */
+    if (v & VL_WRITER) {            /* most locks are an insert: waiting once beats a descent */
         vl_wait(&n->ctrl);
         v = vl_load(&n->ctrl);
     }

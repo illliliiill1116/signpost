@@ -19,7 +19,9 @@
 #define SP_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define SP_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(SP_NO_PAUSE)        /* test/model-checking: GenMC sees a spin loop only if its body does nothing */
+#  define SP_CPU_RELAX() ((void)0)
+#elif defined(__x86_64__) || defined(__i386__)
 #  define SP_CPU_RELAX() __builtin_ia32_pause()
 #elif defined(__aarch64__)
 #  define SP_CPU_RELAX() __asm__ volatile("yield" ::: "memory")

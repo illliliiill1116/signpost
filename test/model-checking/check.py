@@ -23,7 +23,8 @@ JUDGED        = ["rc11", "imm"]
 MODELS = {
     "version_lock.c":      ([], []),
     "key_publication.c":   ([], []),
-    "record_publication.c": ([], []),
+    "record_publication.c": ([], ["--unroll=4"]),
+    "update_lock.c":       ([], ["--unroll=4"]),
     "epoch_reclamation.c": (["-DSP_MAX_THREADS=2", "-DSP_EBR_SCAN=1"], ["--unroll=6"]),
 }
 
@@ -49,12 +50,25 @@ WEAKENINGS = [
      "    SP_WR(node_vals_w(n, width)[num].val, val);",
      "node_leaf_append stores the value relaxed: harmless, an insert bumps the version, and a reader that validated "
      "it is ordered after the unlock by vl_valid's fence"),
-    ("harmless-quiet-update-relaxed", "record_publication.c", "test/model-checking/record_publication.c",
-     "        SP_WR_REL(node_vals(leaf, NULL)[0].val, value);      /* as leaf_put's quiet update */",
+    ("update-value-relaxed", "record_publication.c", "test/model-checking/record_publication.c",
+     "        SP_WR_REL(node_vals(leaf, NULL)[0].val, value);      /* as leaf_put's update */",
      "        SP_WR(node_vals(leaf, NULL)[0].val, value);",
-     "a quiet update stores the value relaxed (the mirror of put.c's): harmless too, though the version comes "
-     "back unchanged: a reader that read the new value synchronizes with vl_upgrade's release fence through "
-     "vl_valid's acquire fence"),
+     "an update stores the value relaxed (the mirror of put.c's): the version is not written, so nothing else "
+     "orders the record's contents before the value a reader may read"),
+    ("quiesce-by-load", "update_lock.c", "src/node/layout.h",
+     "    while (__atomic_fetch_or(node_ulock(n), 0, __ATOMIC_SEQ_CST)) SP_CPU_RELAX();",
+     "    while (__atomic_load_n(node_ulock(n), __ATOMIC_ACQUIRE)) SP_CPU_RELAX();",
+     "node_leaf_quiesce reads the update lock with a load: it may see the lock free while an update that "
+     "saw the old version is about to store (store buffering), and the update is lost"),
+    ("ulock-give-relaxed", "update_lock.c", "src/node/layout.h",
+     "static inline void node_ulock_give(node_t *n) { __atomic_store_n(node_ulock(n), 0, __ATOMIC_RELEASE); }",
+     "static inline void node_ulock_give(node_t *n) { __atomic_store_n(node_ulock(n), 0, __ATOMIC_RELAXED); }",
+     "giving the update lock back relaxed: a writer that then finds it free may move the old value"),
+    ("harmless-ulock-take-acq-rel", "update_lock.c", "src/node/layout.h",
+     "    while (__atomic_exchange_n(u, 1, __ATOMIC_SEQ_CST))",
+     "    while (__atomic_exchange_n(u, 1, __ATOMIC_ACQ_REL))",
+     "taking the update lock acq_rel, not seq_cst: harmless, the argument rests on the lock's own modification "
+     "order (an exchange after the writer's RMW reads from it), not on the single total order"),
     ("ebr-enter-unfenced", "epoch_reclamation.c", "src/mem/mem.h",
      "        __atomic_store_n(&s->state, (e << 1) | 1, __ATOMIC_SEQ_CST);\n        uint64_t g = __atomic_load_n(&ebr_epoch, __ATOMIC_SEQ_CST);",
      "        __atomic_store_n(&s->state, (e << 1) | 1, __ATOMIC_RELEASE);\n        uint64_t g = __atomic_load_n(&ebr_epoch, __ATOMIC_ACQUIRE);",
@@ -69,7 +83,7 @@ WEAKENINGS = [
 def run_genmc(image, root, model, memory_model):
     flags, genmc_flags = MODELS[model]
     command = ["docker", "run", "--rm", "-v", "%s:/w" % root, "-w", "/w", image, "genmc", "--" + memory_model,
-               "--disable-warn-on-unfreed-memory"] + genmc_flags + ["--", "-Isrc", "-Iinclude"] + flags + \
+               "--disable-warn-on-unfreed-memory"] + genmc_flags + ["--", "-Isrc", "-Iinclude", "-DSP_NO_PAUSE"] + flags + \
               ["test/model-checking/" + model]
     started = time.time()
     try:
