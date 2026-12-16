@@ -197,8 +197,8 @@
 #define _Static_assert static_assert                     /* the public header reaches here from C++ too */
 #endif
 
-_Static_assert((SP_NODE_SIZE & (SP_NODE_SIZE - 1)) == 0 && SP_NODE_SIZE >= 256,
-               "SP_NODE_SIZE must be a power of two >= 256");
+_Static_assert((SP_NODE_SIZE & (SP_NODE_SIZE - 1)) == 0 && SP_NODE_SIZE >= 512,
+               "SP_NODE_SIZE must be a power of two >= 512");
 _Static_assert(SP_ARENA_BITS >= 8 && SP_ARENA_BITS <= 32, "SP_ARENA_BITS out of range");
 _Static_assert(SP_MAX_THREADS >= 1 && SP_MAX_THREADS <= 4096, "SP_MAX_THREADS out of range");
 _Static_assert(SP_HINT >= SP_HINT_NOP && SP_HINT <= SP_HINT_ZLOC, "SP_HINT out of range");

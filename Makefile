@@ -119,7 +119,7 @@ model-check:
 MODES        := release debug asan tsan
 FEATURE_SETS := default: \
                 nochecks:-DSP_CHECKS=0 \
-                node256:-DSP_NODE_SIZE=256 \
+                node512:-DSP_NODE_SIZE=512 \
                 nohuge:-DSP_FEAT_HUGEPAGE=0 \
                 nop:-DSP_HINT=SP_HINT_NOP \
                 chaos:-DSP_HINT=SP_HINT_CHAOS \

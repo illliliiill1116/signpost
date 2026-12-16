@@ -48,11 +48,18 @@
  * ---- atomic access to a shared word ----
  * Generic (__atomic_load / __atomic_store), so any word-sized type goes through them; the code is the
  * same as with the _n forms. A word at most: a wider object would not be lock-free (keys: sp_key_rd).
+ * The local copy needs x's type without const or volatile: __typeof_unqual__ from GCC 14 and Clang 19,
+ * before that the type of an rvalue, which has no qualifiers (the comma makes one, with no promotion).
  */
+#if (defined(__clang__) && __clang_major__ >= 19) || (!defined(__clang__) && __GNUC__ >= 14)
+#  define SP_UNQUAL_(x) __typeof_unqual__(x)
+#else
+#  define SP_UNQUAL_(x) __typeof__(((void)0, (x)))
+#endif
 #define SP_ATOMIC_RD_(x, o) ({ _Static_assert(sizeof(x) <= 8, "a word at most (keys: sp_key_rd)"); \
-                               __typeof_unqual__(x) sp_rd_v_; __atomic_load(&(x), &sp_rd_v_, (o)); sp_rd_v_; })
+                               SP_UNQUAL_(x) sp_rd_v_; __atomic_load(&(x), &sp_rd_v_, (o)); sp_rd_v_; })
 #define SP_ATOMIC_WR_(x, v, o) do { _Static_assert(sizeof(x) <= 8, "a word at most (keys: sp_key_wr)"); \
-                                    __typeof_unqual__(x) sp_wr_v_ = (v); __atomic_store(&(x), &sp_wr_v_, (o)); } while (0)
+                                    SP_UNQUAL_(x) sp_wr_v_ = (v); __atomic_store(&(x), &sp_wr_v_, (o)); } while (0)
 #define SP_RD(x)          SP_ATOMIC_RD_(x, __ATOMIC_RELAXED)
 #define SP_WR(x, v)       SP_ATOMIC_WR_(x, v, __ATOMIC_RELAXED)
 #define SP_RD_ACQ(x)      SP_ATOMIC_RD_(x, __ATOMIC_ACQUIRE)

@@ -255,7 +255,7 @@ static void test_tail_records(void)
 /* internal-node routing with real child pointers */
 static void test_inner(void)
 {
-    enum { NK = SP_CAP < 16 ? SP_CAP : 16 };
+    enum { NK = SP_ICAP < 16 ? SP_ICAP : 16 };          /* an internal node holds SP_ICAP */
     node_t *kids[NK], *in = new_node(1, 0, UINT64_MAX);
     for (int i = 0; i < NK; i++) {
         kids[i] = new_node(0, 100 * i, 100 * (i + 1));

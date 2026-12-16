@@ -144,7 +144,12 @@ database component.
 
 - **In memory only.** Nothing is written to disk, and a tree does not survive its process.
 - **One index.** No transactions, and no operation spans more than one key, except a scan.
-- **Tested on x86-64 Linux** with GCC: a desktop (Ryzen 7 9800X3D, under WSL2) and a two-socket server
+- **Tested on x86-64 Linux**: a desktop (Ryzen 7 9800X3D, under WSL2) and a two-socket server
   (2x EPYC 7402). The code has portable paths for other CPUs (AArch64 included), but they are not
   tested.
+- **GCC 13 or later.** The tests pass with GCC 13 and 15. The code is GNU C (statement expressions,
+  `__atomic` builtins), so Clang may work too, but it is not tested.
+- **Some limits abort the process** with a message, as there is no error to return: memory runs out,
+  more than 1024 threads use signpost at once (`SP_MAX_THREADS`), the nodes exceed the arena
+  (2^25 nodes, 64 GB at 2 KB each, `SP_ARENA_BITS`), or more than 65,535 trees exist at once.
 - **Values are 64 bits.** Anything larger lives in your records.

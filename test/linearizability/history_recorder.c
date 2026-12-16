@@ -124,6 +124,29 @@ static int64_t now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+/*
+ * The times around a call. Reading the clock is not a memory access, so the CPU may read it out of order
+ * with the call's: the call's last store may still wait in the store buffer when the return time is read,
+ * and its first loads may run before the call time is read. Either one shrinks the recorded interval below
+ * the real one, and a correct history then looks wrong by a few nanoseconds. The fences keep the clock
+ * reads outside the call (on x86, LFENCE keeps later loads after the clock read).
+ */
+static int64_t call_time(void)
+{
+    int64_t t = now_ns();
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_lfence();
+#endif
+    return t;
+}
+
+static int64_t return_time(void)
+{
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);           /* the call's stores are visible before the clock is read */
+    return now_ns();
+}
+
 static uint64_t next_random(uint64_t *state)
 {
     *state ^= *state << 13; *state ^= *state >> 7; *state ^= *state << 17;
@@ -318,14 +341,14 @@ static void run_operation(run_t *run, unsigned client, uint64_t serial, uint32_t
             value = (uint64_t)(client + 1) << 40 | serial;   /* no other put writes this value */
         }
     }
-    int64_t call = now_ns();
+    int64_t call = call_time();
     int     result;
     switch (op) {
     case OP_GET:    result = sp_get(run->tree, key->bytes, key->len, &output); break;
     case OP_PUT:    result = sp_put(run->tree, key->bytes, key->len, value, &output); break;
     default:        result = sp_del(run->tree, key->bytes, key->len, &output); break;
     }
-    int64_t ret = now_ns();
+    int64_t ret = return_time();
     CHECK(result == 0 || result == 1, "%s returned %d", op_names[op], result);
     if (op == OP_PUT && result == 1) output = 0;           /* an insert replaced nothing */
     if (op == OP_DELETE && result == 0) output = 0;
@@ -387,10 +410,10 @@ static void run_scan(run_t *run, unsigned client, uint64_t serial, unsigned roun
     choose_scan_start(run, round, random_state, &from);
     size_t max = next_random(random_state) % 8 ? 1 + next_random(random_state) % 40 : 1 + next_random(random_state) % SCAN_MAX;
 
-    int64_t call  = now_ns();
+    int64_t call  = call_time();
     size_t  count = run->string_mode ? sp_scan(run->tree, from.bytes, from.len, values, max)
                                      : sp_scan_u64(run->tree, key_u64(&from), pairs, max);
-    int64_t ret   = now_ns();
+    int64_t ret   = return_time();
     CHECK(count <= max, "scan returned %zu values, asked for %zu", count, max);
     __atomic_fetch_add(&run->scans, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&run->scan_values, count, __ATOMIC_RELAXED);
