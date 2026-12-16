@@ -4,8 +4,8 @@
  * A hint model answers one question, "which node should this key start at?",
  * and is told what happened so it can improve. It never has to be right:
  *
- *   Valid-start lemma. A live node of this tree, on ANY level, with lo <= key is
- *   always a legal place to start looking for key: walking right on its level
+ *   Valid-start lemma. A live node of this tree, on ANY level, with lo <= key (lo:
+ *   the node's lower fence) is always a legal place to start looking for key: walking right on its level
  *   reaches the node that covers key there, and going down from that one reaches
  *   the leaf that covers key. It holds because lo never moves (nodes never merge
  *   leftwards, node.h) and only leaves are ever unlinked: internal nodes only
@@ -39,7 +39,10 @@
  *   hint_<name>_on_split(h, ev)        ev: const hint_split_t *
  *   hint_<name>_on_unlink(h, ev)       ev: const hint_unlink_t *
  *   hint_<name>_on_shift(h, ev)        ev: const hint_shift_t *  (hint/types.h)
- *                                      leaf structure changed. Called WHILE HOLDING node locks:
+ *                                      leaf structure changed: a leaf split, an emptied
+ *                                      leaf was unlinked, or a leaf gave the start of its
+ *                                      range to its left neighbour (a shift, docs/leaf.md,
+ *                                      "Fuller leaves"). Called WHILE HOLDING node locks:
  *                                      bounded work only, no allocation, no waiting.
  *                                      The event carries the fences as values.
  *   HINT_WANTS_FEEDBACK_<name> / HINT_WANTS_EVENTS_<name>   0/1, so a model that ignores them costs nothing.

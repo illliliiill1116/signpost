@@ -41,7 +41,7 @@ WEAKENINGS = [
      "vl_unlock's store relaxed: the new version may be seen before the data"),
     ("key-load-relaxed", "key_publication.c", "src/base/key.h",
      "__atomic_load_n(&(f).pl, __ATOMIC_ACQUIRE)})", "__atomic_load_n(&(f).pl, __ATOMIC_RELAXED)})",
-     "sp_key_rd's pointer word relaxed (the race fixed in 37db9ee, reader side)"),
+     "sp_key_rd's pointer word relaxed (a race ThreadSanitizer once found, reader side)"),
     ("key-store-relaxed", "key_publication.c", "src/base/key.h",
      "__atomic_store_n(&(f).pl, sp_kw_.pl, __ATOMIC_RELEASE);", "__atomic_store_n(&(f).pl, sp_kw_.pl, __ATOMIC_RELAXED);",
      "sp_key_wr's pointer word relaxed (the same race, writer side)"),

@@ -1,7 +1,7 @@
 /*
  * node.h -- node layout and in-node operations.
  *
- * The tree is a B+tree whose nodes on every level are also a singly linked
+ * The tree is a B+-tree whose nodes on every level are also a singly linked
  * list ("next"), left to right. Level 0 holds the entries (leaves); an entry
  * (k, child) at level l >= 1 routes keys >= k to `child`.
  *

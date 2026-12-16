@@ -97,7 +97,7 @@ MUTATIONS = [
      "node_hd_set(n, width, i, node_hkey(node_record_key_(kf, vals[i].val), p, width));",
      "node_hd_set(n, width, i, node_hkey(node_record_key_(kf, vals[i].val), p + 1, width));"),
     # ---- memory order (x86 orders these anyway) ----
-    ("key-publish-relaxed", "key fields: the pointer word relaxed (the race fixed in 37db9ee)", "src/base/key.h",
+    ("key-publish-relaxed", "key fields: the pointer word relaxed (a race ThreadSanitizer once found)", "src/base/key.h",
      "__atomic_load_n(&(f).pl, __ATOMIC_ACQUIRE)})", "__atomic_load_n(&(f).pl, __ATOMIC_RELAXED)})"),
     ("value-store-relaxed", "insert: the value stored relaxed (a record's contents not published)", "src/node/settle.h",
      "    SP_WR_REL(node_vals_w(n, width)[num].val, val);         /* release: as node_insert_at */",
@@ -114,8 +114,8 @@ MUTATIONS = [
      "        node_leaf_heads_update(sibling, t->kf);\n        node_leaf_heads_update(n, t->kf);", "        (void)0;"),
     ("control-put-full-unvalidated", "CONTROL: a full leaf is reported full without validating (harmless: the split "
      "path descends again and locks with the versions it reads)", "src/tree/put.c",
-     "    if (!found && num >= node_leaf_cap(kf)) return vl_valid(&leaf->ctrl, v) ? LEAF_FULL : LEAF_RETRY;",
-     "    if (!found && num >= node_leaf_cap(kf)) return LEAF_FULL;"),
+     "    if (num >= node_leaf_cap(kf)) return vl_valid(&leaf->ctrl, v) ? LEAF_FULL : LEAF_RETRY;",
+     "    if (num >= node_leaf_cap(kf)) return LEAF_FULL;"),
     ("control-settle-one-at-a-time", "CONTROL: every tail is settled an entry at a time, never by a merge (harmless: "
      "the same order, more moves)", "src/node/settle.h",
      "enum { SP_SETTLE_MERGE = 4 };", "enum { SP_SETTLE_MERGE = 1000 };"),

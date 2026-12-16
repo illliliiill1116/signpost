@@ -52,7 +52,7 @@ What this shows:
   - The slot's store and the epoch's re-read are a store followed by a load. That is the one reordering x86 makes.
   - Without the store's place in a single order with the reclaimer's loads, the reclaimer can miss a reader that has just entered and free what that reader then reads.
   - The linearizability suite never hit this window. GenMC finds it in under a second, under every model.
-- **A key copy needs the pointer word's release and acquire.** This is the race ThreadSanitizer found and 37db9ee fixed. Even under TSO it fails, because the bytes are plain stores that the compiler may move past a relaxed one.
+- **A key copy needs the pointer word's release and acquire.** ThreadSanitizer once found this race in the tree. Even under TSO it fails, because the bytes are plain stores that the compiler may move past a relaxed one.
 - **A value's release is needed after an update, not after an insert.**
   - A reader dereferences a record only after `vl_valid` succeeds.
   - **After an insert**, a successful validation means the reader read a version from after the insert's unlock (release), so it sees the record. The value's own release is not needed there; it stays, free on x86, and is what ThreadSanitizer, which drops the lock's fences, sees.

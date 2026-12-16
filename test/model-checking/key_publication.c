@@ -6,7 +6,7 @@
  * and validates the node only before the first such compare: a later tie in the same search reads a
  * separator, then its bytes, with nothing in between. So the bytes behind a pointer must be visible to
  * whoever sees the pointer, which only the pointer word's release store and acquire load give
- * (the race ThreadSanitizer found, fixed in 37db9ee).
+ * (a race ThreadSanitizer once found here).
  *
  *   writer   lock the node with the version it read, replace the separator with a new copy (key_own:
  *            malloc and memcpy), unlock. The old copy is left alone (in the tree it goes to EBR).
