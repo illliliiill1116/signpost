@@ -12,12 +12,13 @@ Every mutation is an exact text replacement in `src/`. If its text is no longer 
 
 ## Results
 
-There are 31 mutations and 5 controls. The mutations are the kinds of bug a concurrent B+-tree like this
+There are 33 mutations and 5 controls. The mutations are the kinds of bug a concurrent B+-tree like this
 one is most likely to have:
 
 - a reader that uses a node without validating it, or a descent or hint landing that skips a check;
 - a writer that changes a node without bumping its version, so readers cannot notice the change;
 - a split, shift, unlink or settle that leaves a leaf's order, fences or heads wrong;
+- an unlink that changes a node above the leaves without bumping its version;
 - keys compared wrongly: prefixes, equal heads, the +infinity sentinel;
 - memory freed too early, or published without the ordering it needs.
 
@@ -32,13 +33,15 @@ Each ran on the release build, three seeds each (five for the narrowest windows)
 | `descend-no-right-walk` | descent: never steps right past a node's hi | caught | scan order, noise build, empty start |
 | `land-no-lo-check` | hint landing: the candidate's lo is not compared with the key (the valid-start lemma) | caught | hang (the tree loops) |
 | `fast-path-no-fences` | fast path: the model's leaf is used without checking its fences | caught | hang |
-| `dead-not-marked` | unlink: the unlinked leaf is not marked dead | caught | checker |
+| `dead-not-marked` | unlink: the unlinked nodes are not marked dead | caught | checker |
 | `insert-quiet` | insert: the leaf's version is not bumped | caught | scan order |
 | `delete-quiet` | delete: the leaf's version is not bumped | caught | crash |
 | `shift-neighbour-quiet` | shift: the neighbour's version is not bumped | caught | scan order, or checker on the noise build |
 | `split-leaf-quiet` | split: the split leaf's version is not bumped | caught | checker, noise build, empty start |
-| `unlink-parent-quiet` | unlink: the parent's version is not bumped | caught | `sp_check` |
-| `node-freed-now` | unlink: the dead leaf freed without a grace period | survived | (asan: no) |
+| `unlink-parent-quiet` | unlink: the version of the node whose separator changes is not bumped | caught | recorder (a get), noise build |
+| `unlink-upper-left-quiet` | unlink: the node above the leaves whose hi moves up keeps its version | caught | checker, noise build, string keys; eight seeds (three missed it) |
+| `unlink-first-moved-quiet` | unlink: a node above the leaves whose lo moves up keeps its version | caught | checker, noise build |
+| `node-freed-now` | unlink: the dead nodes freed without a grace period | survived | (asan: no) |
 | `record-freed-now` | `sp_retire` frees without a grace period | caught | checker (a poisoned record) |
 | `ebr-enter-unfenced` | `ebr_enter`: release store and acquire load instead of seq_cst (x86: no `mfence`) | survived | GenMC (test/model-checking) |
 | `scan-no-validate` | scan: a leaf's copy used without validating it | caught | scan order |
@@ -47,7 +50,7 @@ Each ran on the release build, three seeds each (five for the narrowest windows)
 | `append-sorted-always` | append: an entry after the last counts as in order whatever its key | caught | hang |
 | `settle-no-ties` | settle: entries whose heads are equal are not put in order by their records | caught | hang, string keys |
 | `split-no-settle` | split: a leaf splits without settling its tail first | caught | hang |
-| `unlink-no-widen` | unlink: the left leaf's range widens but its heads keep their prefix | caught | hang |
+| `unlink-no-widen` | unlink: the left node's range widens but its heads keep their prefix | caught | hang |
 | `shift-no-widen` | shift: the moved heads keep the giving leaf's prefix | caught | hang |
 | `fast-get-no-cover` | fast get: a key not found where the heads tie with the fences is taken as absent | caught | checker |
 | `leaf-tie-first-only` | leaf search: among entries whose tag and head equal the key's, only the first is compared | caught | checker |
@@ -63,12 +66,15 @@ Each ran on the release build, three seeds each (five for the narrowest windows)
 | `control-settle-one-at-a-time` | CONTROL: every tail is settled an entry at a time, never merged | survived | (must survive) |
 | `control-split-no-heads` | CONTROL: a split does not take new heads at the halves' longer prefixes | survived | (must survive) |
 
-**The suite caught 27 of the 31 mutations, and passed all 5 controls.** The four it misses are explained
+**The suite caught 29 of the 33 mutations, and passed all 5 controls.** The four it misses are explained
 under "What survives" below: GenMC catches two of them instead, one is harmless, and one only breaks
-memory safety in a window too narrow for AddressSanitizer.
+memory safety in a window too narrow for AddressSanitizer. The unlink mutations were last run on their
+own, after unlinks above the leaves came in ([docs/leaf.md](../../docs/leaf.md), "Deletes").
 
 The narrowest windows (`step-right-no-check`) are not caught by every run of three seeds: run with five,
-it was caught in most runs, on the noise build. Which build catches a mutation varies from run to run,
+it was caught in most runs, on the noise build. `unlink-upper-left-quiet` is as narrow: a reader must
+read the node's old hi just before the unlink, stay there for all of it, and then look for one of the few
+keys the merged leaf gave away. Which build catches a mutation varies from run to run,
 because scheduling is random; the table gives the latest run. The eight mutations from `unlink-no-widen`
 to `heads-retaken-off-by-one` target keys that tie.
 

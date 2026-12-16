@@ -37,11 +37,13 @@ candidate n:
 
 This works because of the **valid-start lemma** (`src/hint/hint.h`): any live node of the tree with
 `lo <= key` is a legal place to start looking for `key`. Walking right from it reaches the node that
-covers the key, and going down from there reaches the leaf. An internal node's `lo` never moves (nodes
-never merge leftwards), so it stays a valid start for good. A leaf's `lo` moves up when the leaf gives
-its first keys to its left neighbour (a shift, [leaf.md](leaf.md#shorter-keys-in-the-node), "Fuller
-leaves"). The tree reads `lo` on landing under the version the operation then validates, so a leaf
-that stopped being a valid start is rejected. zloc also hears of the move (`on_shift`).
+covers the key, and going down from there reaches the leaf. A node's `lo` can move up: a leaf's when it
+gives its first keys to its left neighbour (a shift, [leaf.md](leaf.md#shorter-keys-in-the-node), "Fuller
+leaves"), and a node's on any level when the first leaf under it is unlinked
+([leaf.md](leaf.md#deletes-giving-nodes-back)). Each such change locks the node, its parent and its left
+neighbour. The tree reads `lo` on landing under the version the operation then validates, so a node
+that stopped being a valid start is rejected. zloc also hears of the changes to leaves (`on_shift`,
+`on_unlink`); it names leaves only, so it needs to hear of nothing above them.
 
 So nothing zloc does can change a result, only speed. An entry may be stale, point at a recycled node
 or name the wrong leaf: the operation costs more, and stays correct. That is why the code below so
@@ -389,8 +391,9 @@ whose `lo` (100) is below every key it serves: valid, one step slower, and repai
 A rule in step (b): if `left` itself starts inside the bucket and is already its `next`, the entry stays
 (it can name only one next, and keys of `right` then walk one step).
 
-`on_unlink` (an emptied leaf goes, its left neighbour takes its range) and `on_shift` (a full leaf gives
-its first entries to its left neighbour, so it starts higher) are the same with the range going left.
+`on_unlink` (an emptied or sparse leaf goes, its left neighbour takes its keys and range) and
+`on_shift` (a full leaf gives its first entries to its left neighbour, so it starts higher) are the same
+with the range going left.
 A leaf that gives entries to its **right** neighbour needs no event: the neighbour now starts lower,
 which every stored pointer allows.
 

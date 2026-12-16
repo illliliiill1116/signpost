@@ -10,7 +10,8 @@
  *   background     every region of the key space is filled with keys first, so the tree has thousands of
  *                  leaves and zloc builds its tables; --churn-threads threads then insert and delete whole
  *                  windows of them, many right around the watched keys, so the leaves under the recorded
- *                  operations keep splitting, shifting and being unlinked. They run alone for --warm-up-ms
+ *                  operations keep splitting, shifting, merging and being unlinked, and now and then sweep
+ *                  whole regions out and back in, so that nodes above the leaves go too. They run alone for --warm-up-ms
  *                  first, so that recording starts on a tree already being reshaped. These are not
  *                  recorded: keys are independent of each other, so linearizability is decided key by key.
  *                  --start empty skips the filling and the warm-up: the tree grows from one leaf while
@@ -494,7 +495,15 @@ static void delete_background(run_t *run, unsigned region, unsigned j)
     if (sp_del(run->tree, key.bytes, key.len, &old) == 1) retire(run, old, 0);
 }
 
-/* a window of background keys inserted or deleted as a whole, half the time right around a watched key */
+/*
+ * A window of background keys inserted or deleted as a whole, half the time right around a watched key.
+ * One round in SWEEP_EVERY is a sweep instead: every background key of SWEEP_REGIONS neighbouring regions
+ * goes, in ascending order, and comes back. A region's leaves then empty from the left, as first children
+ * of their parents, and the nodes above them go with their last child (where no watched key is present);
+ * the boundaries above move with them.
+ */
+#define SWEEP_EVERY   64
+#define SWEEP_REGIONS 3
 static void churn_thread(run_t *run, unsigned index)
 {
     uint64_t random_state = run->seed * 0xD1B54A32D192ED03ull + index + 1;
@@ -502,6 +511,17 @@ static void churn_thread(run_t *run, unsigned index)
     wait_for(&run->start);
     while (!__atomic_load_n(&run->stop, __ATOMIC_RELAXED)) {
         unsigned region, center;
+        if (next_random(&random_state) % SWEEP_EVERY == 0) {
+            unsigned first_region = (unsigned)(next_random(&random_state) % REGIONS);
+            for (int insert = 0; insert < 2; insert++)
+                for (unsigned r = first_region; r < first_region + SWEEP_REGIONS && r < REGIONS; r++)
+                    for (unsigned j = 0; j < GRID && !__atomic_load_n(&run->stop, __ATOMIC_RELAXED); j++) {
+                        if (insert) put_background(run, r, j);
+                        else        delete_background(run, r, j);
+                    }
+            rounds++;
+            continue;
+        }
         if (next_random(&random_state) & 1) {
             uint32_t watched = (uint32_t)(next_random(&random_state) % run->watched_count);
             region = watched % REGIONS;
@@ -660,9 +680,10 @@ int main(int argc, char **argv)
     size_t entries = write_history(&run, out);
     fclose(out);
     printf("%s: %zu recorded operations on %zu keys in %.2f s (%zu scans, %.1f values each), %u churn windows (with the warm-up), "
-           "%zu keys, height %u, %zu leaves unlinked\n",
+           "%zu keys, height %u, %zu leaves and %zu internal nodes unlinked\n",
            mode_name(&run), entries, final_reads, seconds, run.scans,
-           run.scans ? (double)run.scan_values / (double)run.scans : 0.0, run.churn_rounds, stats.keys, stats.height, stats.unlinked);
+           run.scans ? (double)run.scan_values / (double)run.scans : 0.0, run.churn_rounds, stats.keys, stats.height, stats.unlinked,
+           stats.unlinked_inner);
 
     free_everything(&run);
     return TEST_DONE();

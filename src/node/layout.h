@@ -58,7 +58,9 @@ static inline uint64_t node_hkey(sp_key_t key, unsigned p, unsigned w)
  * new level appears only when a root that is full splits. (The last node of a
  * level may split 90/10, tree/split.c split_point: then the new last node is the
  * small one, and every node off the right edge, the first child's whole subtree
- * among them, still holds >= CAP/2.)
+ * among them, still holds >= CAP/2.) Deletes empty nodes, but height never
+ * shrinks: a tree that reached height h had at some time a full root, which
+ * took (CAP/2)^(h-1) splits below it over its life, the deleted keys' included.
  * Nodes are named by SP_ARENA_BITS-bit indices, so at most 2^SP_ARENA_BITS of
  * them exist. Even with fanout SP_MINCAP/2, height h needs (SP_MINCAP/2)^(h-1)
  * nodes; the +2 is slack for the sentinel path and rounding. Growth code still

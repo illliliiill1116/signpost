@@ -25,9 +25,9 @@ enum { SHIFT_ROOM = 8 };
  * (node.h); the moved heads, which start at leaf's prefix, are taken back to nb's from leaf's lower fence.
  * leaf's range only shrinks: it keeps its prefix. No record is read. Before the fences move: the heads
  * are widened from them. leaf is settled; nb keeps its tail (node.h), which the entries moved up to a left
- * neighbour join.
+ * neighbour join. A merge (del.c) moves all of a leaf's entries to its left neighbour this way.
  */
-static void shift_entries(sp_t *t, node_t *leaf, node_t *nb, int right, uint32_t first, uint32_t moved, sp_key_t sep)
+void shift_entries(sp_t *t, node_t *leaf, node_t *nb, int right, uint32_t first, uint32_t moved, sp_key_t sep)
 {
     const unsigned width = SP_LW(t->kf);
     uint64_t heads[SP_CAP_MAX], vals[SP_CAP_MAX];

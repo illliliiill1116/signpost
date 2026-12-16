@@ -79,8 +79,8 @@ int zloc_fit_running(const hint_zloc_t *z, const zloc_bucket_t *target)
 
 /*
  * WALK: the leaves of the target through the level-1 nodes above them, from fit->resume on. A step goes
- * on from the node where the last one stopped (level-1 nodes are never unlinked, but it is checked: it
- * must still start at fit->resume), else from a fresh descent. 1: done; 0: more (or a node was being
+ * on from the node where the last one stopped (it may have been unlinked, or start higher, after deletes:
+ * it must still be a level-1 node starting at fit->resume), else from a fresh descent. 1: done; 0: more (or a node was being
  * written: the next step tries again); -1: out of memory or no level 1. Costs: a fence 4 units, a descent 64.
  *
  * The fences it keeps, for the target [start, end):

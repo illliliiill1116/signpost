@@ -82,4 +82,11 @@ int put_split(sp_t *t, sp_key_t key, uint64_t val, node_t **path, uint64_t *vers
  */
 int leaf_shift(sp_t *t, node_t **path, uint64_t *versions);
 
+/*
+ * Locked leaves leaf and nb, neighbours, leaf settled: leaf's entries [first, first + moved) go to nb, on
+ * the side `right` of leaf, whose range will reach up to (right: down to) sep (shift.c). The fences are
+ * the caller's to move.
+ */
+void shift_entries(sp_t *t, node_t *leaf, node_t *nb, int right, uint32_t first, uint32_t moved, sp_key_t sep);
+
 #endif

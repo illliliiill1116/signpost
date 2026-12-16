@@ -47,17 +47,21 @@
  *    level is created. That is decided under the old root's lock and
  *    re-checked against `height` once it is held.
  *  - A delete removes the entry from its leaf under the leaf's lock. If that
- *    empties the leaf, the leaf is unlinked instead: the
- *    same all-or-nothing upgrade takes the leaf, its left sibling and its
- *    parent; the parent drops the separator, the sibling absorbs the leaf's
- *    range (hi, next) and the leaf is marked SP_LEVEL_DEAD. Only a leaf with a
- *    left sibling under the SAME parent is unlinked (nodes never merge across
- *    parents, and the first child of a level keeps its place), so separators
- *    above the leaf level stay exact. Internal nodes are never unlinked: once
- *    in the tree, one stays there for good (which is what lets a hint name a
- *    node on any level, hint.h).
+ *    leaves the leaf empty or sparse, a descent follows and the leaf is
+ *    unlinked (del.c): its entries go to its left neighbour on the leaf
+ *    level, which takes its range (hi, next), and the leaf is marked
+ *    SP_LEVEL_DEAD. The neighbour may be under another parent: then the
+ *    boundary between the two subtrees moves up, from the leaf's lo to its
+ *    hi, on every level up to their common ancestor, whose separator moves
+ *    with it; a node above the leaf that loses its last child is unlinked
+ *    the same way. One all-or-nothing upgrade takes every node that changes:
+ *    the leaf and its ancestors up to that common ancestor, and the node left
+ *    of each. The first node of each level (head) is never unlinked.
+ *  - A node's lo moves (a shift, an unlink) only while its parent and its left
+ *    neighbour are locked too, so a descent or a step right that validates
+ *    them reaches a node that starts at or below the key.
  *  - A reader cannot land on an unlinked node through a validated pointer: the
- *    pointer lives in a node (parent or left sibling) that is locked, hence
+ *    pointer lives in a node (parent or left neighbour) that is locked, hence
  *    version-bumped, by the same unlink. Stale holders fail their validation.
  *  - Every public operation runs between ebr_enter and ebr_exit (mem.h). An
  *    unlinked node is handed to node_retire and goes back to the arena only
@@ -105,6 +109,7 @@ struct sp {
     sp_kfn_t kfs;                    /* key_of, and its context */
     const sp_kfn_t *kf;              /* &kfs, or NULL: 8-byte keys only (node.h) */
     size_t   unlinked;               /* leaves unlinked so far (statistics); atomic add */
+    size_t   unlinked_inner;         /* internal nodes unlinked with them (statistics); atomic add */
     size_t   shifted;                /* full leaves that gave entries to a neighbour instead of splitting (statistics); atomic add */
     sp_hint_t hint;
 #if SP_FEAT_METER
@@ -124,6 +129,7 @@ typedef struct {
     size_t   nodes[SP_MAX_HEIGHT];   /* per level */
     size_t   keys;                   /* entries in the leaves */
     size_t   unlinked;               /* leaves unlinked since the tree was created */
+    size_t   unlinked_inner;         /* internal nodes unlinked since the tree was created */
     size_t   shifted;                /* full leaves that gave entries to a neighbour (shift.c) */
 } sp_stats_t;
 int sp_check(sp_t *t, sp_stats_t *st, char *err, size_t errlen);

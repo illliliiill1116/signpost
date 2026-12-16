@@ -7,13 +7,14 @@
  *   Valid-start lemma. A live node of this tree, on ANY level, with lo <= key (lo:
  *   the node's lower fence) is always a legal place to start looking for key: walking right on its level
  *   reaches the node that covers key there, and going down from that one reaches
- *   the leaf that covers key. Nodes never merge leftwards and only leaves are
- *   ever unlinked, so an internal node's lo never moves (node.h): once part of
- *   the tree, it stays a valid start for good. A leaf's lo moves up when the
- *   leaf gives its first entries to its left neighbour (a shift), so a leaf
- *   that was a valid start may stop being one. The tree reads lo on landing
- *   under the version the operation then validates, and the model hears of
- *   the move (on_shift). So the tree only checks, on landing, that the candidate is unlocked,
+ *   the leaf that covers key. That holds of the tree as it is at one moment, and a node's lo can
+ *   move up: a leaf's when it gives its first entries to its left neighbour (a shift), and a node's
+ *   on any level when the first leaf under it is unlinked (docs/leaf.md, "Deletes"); a node
+ *   can also be unlinked, on any level, once its last child is. So a stored node that was a valid
+ *   start may stop being one. Every such change locks the node, its parent and its left
+ *   neighbour, and the tree reads lo on landing under the version the operation then validates:
+ *   the landing sees one moment of the tree, as a descent does. The model hears of the changes to
+ *   leaves (on_shift, on_unlink), not of those above them. So the tree only checks, on landing, that the candidate is unlocked,
  *   a live node owned by this tree, and not above key; it walks right for at
  *   most SP_HINT_MAX_HOPS steps (all levels together) and then down to the leaf.
  *   Anything else -- NULL, a stale node, a recycled node, another tree's node --
@@ -22,7 +23,7 @@
  *
  *   Choosing the level is the model's trade: a leaf saves the most when it is
  *   right; a node of level L costs L more steps down, but covers about fanout^L
- *   leaves and goes stale far more slowly (it changes only when it splits).
+ *   leaves and goes stale far more slowly (it changes when it splits, and after deletes).
  *
  * A model lives in src/hint/models/ (<name>.h, or a directory of its own), selected by SP_HINT, and provides
  *
@@ -43,7 +44,7 @@
  *   hint_<name>_on_unlink(h, ev)       ev: const hint_unlink_t *
  *   hint_<name>_on_shift(h, ev)        ev: const hint_shift_t *  (hint/types.h)
  *                                      leaf structure changed: a leaf split, an emptied
- *                                      leaf was unlinked, or a leaf gave the start of its
+ *                                      or sparse leaf was unlinked, or a leaf gave the start of its
  *                                      range to its left neighbour (a shift, docs/leaf.md,
  *                                      "Fuller leaves"). Called WHILE HOLDING node locks:
  *                                      bounded work only, no allocation, no waiting.

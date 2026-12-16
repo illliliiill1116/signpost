@@ -60,9 +60,10 @@ Like everything else in a node, `pfx` is read under the node's version.
   than one neighbouring pair in 8 has equal heads (`node_leaf_wants_heads`, `src/node/mutate.h`). The
   reads are batched so their misses overlap. Random keys grow the common prefix by a byte at nearly every
   split, and taking their heads again each time would buy nothing.
-- An **unlink** (only of an emptied leaf) widens the left neighbour, so its prefix can only shrink. The
-  bytes now needed in front of the old heads are part of the old prefix, so the heads are shifted and
-  nothing is read.
+- An **unlink** (of an emptied or sparse leaf, [below](#deletes-giving-nodes-back)) widens the left
+  neighbour, so its prefix can only shrink. The bytes now needed in front of the old heads are part of
+  the old prefix, so the heads are shifted and nothing is read. An internal node that widens takes its
+  heads again from its separators.
 - **Internal nodes** keep each separator whole (16 bytes, since the hint API and ties need it), and beside
   it an 8-byte head from the node's `pfx`. Both halves take their heads again at every internal split,
   which reads no record because separators are owned. Routing compares heads, and a separator's bytes
@@ -147,6 +148,90 @@ now holds another key with an equal value.
 GenMC checks the protocol (`test/model-checking/update_lock.c`, with weakenings that must be caught),
 along with the linearizability suite and ThreadSanitizer.
 
+## Deletes: giving nodes back
+
+A delete that leaves a leaf empty or sparse unlinks it (`leaf_unlink`, `src/tree/del.c`). Its entries go
+to its left neighbour, which takes its range. A node above it that loses its last child goes with it.
+
+**The problem.** At first only an empty leaf with a left sibling under the same parent was unlinked, and
+internal nodes stayed for good. That kept separators above the parent exact and an internal node's `lo`
+fixed, but queues and time series leak. In a sliding window (insert `i`, delete `i - 10000`), each leaf
+empties as the first child of its parent, so one leaf per level-1 node stays behind, empty, with its
+parent. After 25M writes, 8,677 nodes (17.8 MB) held 10,000 keys, and finding the smallest key walked
+4,346 empty leaves (47 us), and the height grew with the writes, not the keys (5 levels). Deleting 95% of 10M random keys freed 1% of the nodes, since no leaf empties.
+
+**When.** A delete that leaves at most `cap / 8` entries in a leaf (14 of 116, 19 of 152) descends again
+and merges the leaf into its left neighbour, if the two then hold at most `3 cap / 4`. So a merged leaf
+has room for `cap / 4` inserts before it splits, and the halves of a split (`cap / 2`) are far from a
+merge. Only every fourth count is tried, and always an empty leaf, so a leaf whose neighbour is too full
+costs a few descents, not one per delete.
+
+**The boundary moves up.** The left neighbour may be under another parent: the leaf is its parent's first
+child. Call the leaf's ancestors `X_1, X_2, ...` and the node left of each `L_1, L_2, ...`, up to the
+common ancestor `X_a`, the first in which the path does not go through the first child. Below `X_a`,
+every `X_l` starts where the leaf does, and every `L_l` ends there. The unlink moves that boundary up,
+from the leaf's `lo` to its `hi`, on every level, and in `X_a`'s separator:
+
+```
+level a     X_a  [ ... | L_2 | X_2: lo -> hi | ... ]     the separator moves
+level 2          [ L_2 ......... ) [ X_2 ............ )   X_2.lo moves up, L_2.hi with it
+level 1          [ ... L_1 ..... ) [ X_1 | ... )          X_1 loses its first child
+level 0          [ ...... L_0 .. ) [ dead ) [ ... )       L_0 takes dead's keys and range
+                                   lo       hi
+```
+
+An `X_l` whose only child goes is unlinked the same way: `L_l` takes its range and `next`. One rule
+covers every case: a last child, a first child, a node's last leaf, a cascade up to the root. The first
+node of each level (`head`) never moves or goes, so the tree's first leaf stays, empty or not, and
+every other node can go. Internal nodes are not merged otherwise, and height never shrinks.
+
+Moving the boundary down instead (the right neighbour takes the leaf's range) keeps the parent's `lo`
+when the leaf has a right sibling, but when it has none the right subtree's leftmost nodes all start
+lower, up to the common ancestor, and the left neighbour's `next` must change in another subtree anyway.
+It is the same work, with a second case.
+
+**Locks.** The leaf, its ancestors up to `X_a` and the node left of each: `2a + 1` nodes, locked with the
+versions a descent and a walk down the left side read, all or nothing (`lock_nodes`, as a shift locks
+three). Usually `a = 1`: the leaf, its parent and its left sibling, as before.
+
+**Why landings stay valid.** The valid-start lemma (`src/hint/hint.h`) used to rest on an internal node's
+`lo` never moving. It now rests on two facts:
+
+1. A node's `lo` moves (a shift, an unlink) and a node goes only while it, its parent and its left
+   neighbour are locked. A descent validates the parent after reading the child's version, so the child
+   started at its separator, at or below the key, at the moment that version was read. A step right
+   validates the left node after reading `next`'s version, with the same result through `hi`.
+2. A landing (`land_from`, `src/tree/walk.h`) has no parent to validate, so it compares the candidate's
+   `lo` with the key, on any level, under the version it validates when it steps down (or that the
+   operation validates on a leaf). A candidate that died is rejected by its level (`SP_LEVEL_DEAD`), one
+   that starts above the key by that comparison.
+
+So a landing sees the tree as it was at one moment, as a descent does. The lemma loses only "for good":
+a stored internal node can stop being a valid start, as a leaf could. `land_from` needs no new check.
+zloc names leaves only, and hears of every change to them as before (`on_unlink`), so it needs no new
+event. Its walks over level-1 nodes check that a node is still a level-1 node starting where they expect
+(`fit_walk`).
+
+**Measured.** u64 keys, release build, zloc, one thread, Ryzen 7 9800X3D:
+
+| | before | after |
+|---|---|---|
+| sliding window of 10,000 keys, 25M writes: nodes | 8,677 (17.8 MB), height 5 | 101 (0.2 MB), height 3 |
+| the smallest key (`sp_scan_u64(t, 0, &kv, 1)`) | 47 us | 0.04 us |
+| the window's inserts and deletes | 31.8 Mops | 39.8 Mops |
+| 10M random keys, 95% deleted: nodes | 105,004 (215 MB) | 24,617 (50 MB) |
+| the deletes | 7.26 Mops | 6.78 Mops |
+| scans of 100 keys afterwards (full tree: 1.4) | 1.00 Mops | 3.44 Mops |
+| gets of the keys left | 17.0 Mops | 43.5 Mops |
+
+The merges cost the deletes 7%. Deletes that merge nothing cost 4 instructions more (0.7%): the merge
+is out of line, as inlined it cost 5%. `make bench` (no deletes) and the churn and window rows of
+`make bench-perf` (20M keys, a quarter of the operations deletes) are level for zloc: cycles per
+operation within 0.6% of the old tree, run to run.
+
+**Not done.** Internal nodes merge only when empty, so 95% random deletes leave level-1 nodes with a few
+children each (4 MB of the 50 MB above). Height never shrinks. The tree's first leaf may stay, empty.
+
 ## What each piece earned
 
 Each piece was measured when it was added, against the build without it, in Mops unless stated. The
@@ -163,6 +248,7 @@ update lock's runs are in `eval/out/epyc-7402/update-lock/`.
 | a shorter get path | YCSB 100M with records | 343 -> 296 instructions a get; one-thread gets +4 to +6% |
 | leaf tails | 20M YCSB, 10M URLs and titles | load +35 to +50%; the first scans after a load -2% (records) to -18% (8-byte keys) |
 | the update lock | YCSB 100M, 2x EPYC 7402 | YCSB A at 48 threads 15.3 -> 36.4 (FB+-tree 37.0); reads level; one-thread updates -2% |
+| merges and unlinks above the leaves | 25M sliding-window writes; 10M keys 95% deleted | 17.8 -> 0.2 MB; 215 -> 50 MB, scans after x3.4; deletes -7% |
 
 ## Tried and not kept
 
@@ -191,5 +277,6 @@ update lock's runs are in `eval/out/epyc-7402/update-lock/`.
 - every separator is its child's `lo`.
 
 `test/t_bytes.c` covers prefixes, equal heads, lengths 1 and 255, and prefixes that grow at a split and
-shrink at an unlink. The linearizability suite's mutations (`test/linearizability/mutations.md`) include
+shrink at an unlink. `test/t_del.c` covers merges, sliding windows of 8-byte and string keys in both
+directions (first children and whole subtrees go) and a sliding window under threads. The linearizability suite's mutations (`test/linearizability/mutations.md`) include
 the tie and tail paths.

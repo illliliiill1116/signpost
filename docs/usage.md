@@ -153,3 +153,7 @@ database component.
   more than 1024 threads use signpost at once (`SP_MAX_THREADS`), the nodes exceed the arena
   (2^25 nodes, 64 GB at 2 KB each, `SP_ARENA_BITS`), or more than 65,535 trees exist at once.
 - **Values are 64 bits.** Anything larger lives in your records.
+- **Deletes give back leaves, not height.** A leaf left with few keys merges into its neighbour, and a
+  node above it that loses its last child goes too, so queues and sliding windows stay the size of what
+  they hold ([leaf.md](leaf.md#deletes-giving-nodes-back)). Internal nodes merge only when empty, and the
+  tree never gets lower.
