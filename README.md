@@ -193,7 +193,7 @@ The other indexes: ART-OLC, HOT and FB+-tree are built from
 - **Mutation testing** ([mutations.md](test/linearizability/mutations.md)): a pass only means something
   if the suite fails on a broken tree. So typical concurrency bugs were planted in the code one at a
   time (a missing validation, a version not bumped, keys compared wrongly, memory freed too early), and
-  the suite run on each. Of 31 such bugs it caught 27. GenMC catches two of the other four, one is
+  the suite run on each. Of 33 such bugs it caught 29. GenMC catches two of the other four, one is
   harmless under C11, and one is a use-after-free window too narrow for AddressSanitizer. Five harmless
   changes, planted as controls, all passed, so the suite gives no false alarms.
 - **Model checking** ([test/model-checking/](test/model-checking/README.md)): GenMC runs the lock-free
@@ -211,7 +211,7 @@ The other indexes: ART-OLC, HOT and FB+-tree are built from
 3. [docs/zloc.md](docs/zloc.md): the default model, with a small tree worked through by hand, what each of
    its mechanisms earns, and what was tried and dropped.
 4. The design notes: [docs/keys.md](docs/keys.md) (byte-string keys held in records),
-   [docs/leaf.md](docs/leaf.md) (leaf layout, prefix truncation, leaf tails),
+   [docs/leaf.md](docs/leaf.md) (leaf layout, prefix truncation, leaf tails, deletes),
    [docs/segments.md](docs/segments.md) (zloc on keys that share long prefixes, like URLs). Each gives
    the design, why it is so, what each piece earned and what was tried instead.
 5. [eval/README.md](eval/README.md) and [eval/out/README.md](eval/out/README.md): how the model is judged,

@@ -153,12 +153,13 @@ along with the linearizability suite and ThreadSanitizer.
 A delete that leaves a leaf empty or sparse unlinks it (`leaf_unlink`, `src/tree/del.c`). Its entries go
 to its left neighbour, which takes its range. A node above it that loses its last child goes with it.
 
-**The problem.** At first only an empty leaf with a left sibling under the same parent was unlinked, and
-internal nodes stayed for good. That kept separators above the parent exact and an internal node's `lo`
-fixed, but queues and time series leak. In a sliding window (insert `i`, delete `i - 10000`), each leaf
-empties as the first child of its parent, so one leaf per level-1 node stays behind, empty, with its
-parent. After 25M writes, 8,677 nodes (17.8 MB) held 10,000 keys, and finding the smallest key walked
-4,346 empty leaves (47 us), and the height grew with the writes, not the keys (5 levels). Deleting 95% of 10M random keys freed 1% of the nodes, since no leaf empties.
+**The problem.** Before this, only an empty leaf with a left sibling under the same parent was unlinked,
+and internal nodes stayed for good. That kept separators above the parent exact and an internal node's
+`lo` fixed, but queues and time series leaked. In a sliding window (insert `i`, delete `i - 10000`), each
+leaf empties as the first child of its parent, so one leaf per level-1 node stayed behind, empty, with
+its parent. After 25M writes, 8,677 nodes (17.8 MB) held 10,000 keys, finding the smallest key walked
+4,346 empty leaves (47 us), and the height grew with the writes, not the keys (5 levels). Deleting 95%
+of 10M random keys freed 1% of the nodes, since no leaf empties.
 
 **When.** A delete that leaves at most `cap / 8` entries in a leaf (14 of 116, 19 of 152) descends again
 and merges the leaf into its left neighbour, if the two then hold at most `3 cap / 4`. So a merged leaf

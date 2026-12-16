@@ -516,7 +516,8 @@ new top  base 20, shift 6, 24 buckets   covers [20, 1556)
 ```
 
 The old array alone is retired (`zloc_retire_alone`): its sub-tables live on in the new one. A range that
-moves up while its bottom is deleted (a sliding window) leaves a skeleton of empty leaves below. The
+moves up while its bottom is deleted (a sliding window) leaves buckets below whose keys are all gone:
+their leaves were unlinked, and the entries name what took their range. The
 copy relay first **seeks** past the buckets whose leaves hold no keys and drops them, and the new table
 gets what is left plus a quarter. A top table that already has four times the buckets the leaves need
 (keys that leap over voids) gets a whole-tree fit instead, which also compacts.

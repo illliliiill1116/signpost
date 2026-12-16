@@ -8,8 +8,8 @@
  *                                               copied as they are      empty until repairs fill them
  *
  * The old entries are copied and sub-tables move over as they are (the old array alone goes through EBR).
- * A range that keeps moving up (a sliding window) leaves a skeleton of empty leaves below (the tree keeps
- * the first leaf of every parent): so the relay first walks up from the lowest bucket reading the leaf
+ * A range that keeps moving up (a sliding window) leaves buckets below whose keys are all gone (their
+ * leaves were unlinked, and the entries name what took their range): so the relay first walks up from the lowest bucket reading the leaf
  * each entry names (sp_node_read: its key count; where keys live at the low end, one read) and drops the
  * buckets up to the first whose leaf holds keys; then the rest gets a quarter more instead of twice the
  * buckets. Sub-tables move, so deepen and refit wait for it. A top table that already has 4 times the
