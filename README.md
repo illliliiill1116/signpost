@@ -188,7 +188,8 @@ The other indexes: ART-OLC, HOT and FB+-tree are built from
 - **Linearizability** ([test/linearizability/](test/linearizability/README.md)): many threads get, put,
   delete and scan the same keys while leaves split, pass keys to a neighbour and are unlinked under them.
   Every operation is recorded with its call and return time, and
-  [Porcupine](https://github.com/anishathalye/porcupine) checks that each key's history is linearizable. Scans are checked against their own, weaker contract.
+  [Porcupine](https://github.com/anishathalye/porcupine) checks that each key's history is linearizable.
+  Scans are checked against their own, weaker contract.
 - **Mutation testing** ([mutations.md](test/linearizability/mutations.md)): a pass only means something
   if the suite fails on a broken tree. So typical concurrency bugs were planted in the code one at a
   time (a missing validation, a version not bumped, keys compared wrongly, memory freed too early), and
@@ -244,6 +245,16 @@ Each directory depends only on the ones above it in this list.
     make eval-check      # fail if the model under development regressed against eval/baseline/
     make bench-perf      # real throughput and hardware counters per hint model (eval/README.md)
     make bench-stress    # threads, latency of single operations, growth and hard keys (eval/README.md)
+
+## Related work
+
+[LearnedStore](https://github.com/shubhajeet/learnedStore) (HDIS 2023) also predicts the leaf rather than
+the key's position, on LeanStore: a spline over the leaves' largest keys, retrained in background threads
+once its guesses go wrong, for 8-byte keys. zloc instead repairs its tables where a guess went wrong, on
+the threads that made it, and handles byte strings.
+[HydraList](https://www.vldb.org/pvldb/vol13/p1332-mathew.pdf) (VLDB 2020) also lets the layer above the
+leaves fall behind, but that layer indexes every leaf and must be brought up to date. In signpost the tree
+keeps its inner levels, so the model never has to be right or complete.
 
 ## License
 
