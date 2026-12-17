@@ -84,12 +84,20 @@ typedef uint64_t vlock_t;
  * for one leaf insert or a few moved entries, so the first waits are short. Measured on
  * YCSB A, whose hottest key takes 12% of the operations: 64..1024 -> 4..256 gave +9% at 8 threads,
  * +7% at 16 (2026-10-03).
+ *
+ * A wait that outlasts VL_SPIN_YIELD pauses (~50 us) yields the core instead. Locks are held for well
+ * under a microsecond, so a wait that long means the holder was preempted, which happens when there are
+ * more threads than cores. Spinning on would burn the rest of the waiter's time slice while the holder
+ * waits for a core.
  */
 #ifndef VL_BACKOFF_MIN
 #define VL_BACKOFF_MIN 4
 #endif
 #ifndef VL_BACKOFF_MAX
 #define VL_BACKOFF_MAX 256
+#endif
+#ifndef VL_SPIN_YIELD
+#define VL_SPIN_YIELD 2048
 #endif
 
 /*
@@ -136,12 +144,26 @@ static inline int vl_upgrade(vlock_t *l, uint64_t v)
     return 1;
 }
 
+/* one step of a wait from *b = VL_BACKOFF_MIN: pauses that double up to the bound, then a yield */
 static inline void vl_backoff(int *b)
 {
-    for (int i = 0; i < *b; i++)
+    if (*b >= VL_SPIN_YIELD) {
+        SP_YIELD();
+        return;
+    }
+    int pauses = *b < VL_BACKOFF_MAX ? *b : VL_BACKOFF_MAX;
+    for (int i = 0; i < pauses; i++)
         SP_CPU_RELAX();
-    if (*b < VL_BACKOFF_MAX)
-        *b *= 2;
+    *b += pauses;   /* the pauses so far, plus VL_BACKOFF_MIN */
+}
+
+/* one step of a spin from *n = 0: a pause, and past VL_SPIN_YIELD steps a yield */
+static inline void vl_spin(unsigned *n)
+{
+    if (SP_LIKELY(++*n < VL_SPIN_YIELD))
+        SP_CPU_RELAX();
+    else
+        SP_YIELD();
 }
 
 /* spin until the lock bit is clear (call before retrying from a fresh version) */

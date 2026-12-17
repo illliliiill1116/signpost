@@ -64,11 +64,11 @@ static inline __attribute__((always_inline)) node_t *step_right(node_t *n, uint6
  */
 static inline unsigned descend(sp_t *t, sp_key_t key, node_t **path, uint64_t *versions)
 {
-    unsigned height, top, level;
+    unsigned height, top, level, spins = 0;
     node_t  *n;
     uint64_t v;
 restart:
-    SP_CPU_RELAX();
+    vl_spin(&spins);
     height = SP_RD_ACQ(t->height);
     top    = height - 1;
     level  = top;
@@ -88,7 +88,7 @@ restart:
         if (v & VL_WRITER) {
             /* being written. If the parent is unchanged, just re-read this child from it. */
             if (level < top) {
-                SP_CPU_RELAX();
+                vl_spin(&spins);
                 if (vl_valid(&path[level + 1]->ctrl, versions[level + 1])) {
                     level++;
                     n = path[level];

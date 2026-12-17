@@ -53,7 +53,8 @@ static void put(sp_t *t, const char *key, int count)
     memcpy(r->key, key, len);
 
     uint64_t old;
-    if (sp_put(t, r->key, len, (uintptr_t)r, &old) == 0)   /* 0: an update */
+    if (sp_put(t, r->key, len, (uintptr_t)r, &old) == 0     /* 0: an update */
+        && old != (uintptr_t)r)                             /* that replaced another record */
         sp_retire(t, old, rec_free);                        /* freed once no reader can see it */
 }
 
@@ -118,8 +119,12 @@ banana 7
   (`SP_MAX_THREADS`). A thread keeps its place from its first call until it exits.
 - **A record's key never changes** while its value is in the tree. `key_of(val)` must return the key the
   value was put under.
+- **`key_of` only reads the key.** It runs inside operations, at times under a node's lock, so it must
+  not call signpost or wait for anything.
 - **Replaced and deleted records go to `sp_retire`.** Another thread may still be reading one, so do not
   free it yourself. `sp_retire` calls your free function once no operation or pin can see the record.
+  Putting a value that is already there is an update that replaced nothing: `old` is that value, and it
+  must not be retired.
   That call happens outside any operation or pin of the thread that makes it, so the function may call
   signpost too.
 - **Read records between `sp_pin()` and `sp_unpin()`.** Once `sp_get` or `sp_scan` returns, another
@@ -130,7 +135,8 @@ banana 7
   tree. Free the records that are still in it yourself, as the example does.
 - **A scan is not a snapshot.** Keys come back in order, every value was in the tree at some moment of
   the call, and a key present for the whole call is not missed. A concurrent change may or may not be
-  seen.
+  seen. A scan holds back freeing like a pin until it returns, so scan a large range in parts of a few
+  hundred values.
 - **Keys** are 1 to 255 bytes, compared byte by byte, with a prefix before its extensions. `sp_get`, `sp_put`
   and `sp_del` return -1 for a key outside that.
 - **Return values.** `sp_put` returns 1 for an insert and 0 for an update. `sp_get` and `sp_del` return

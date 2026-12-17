@@ -193,6 +193,14 @@ static void test_single(void)
     CHECK(sp_put(t, big, 0, 1, NULL) == -1 && sp_put(t, big, 256, 1, NULL) == -1, "length 0 and 256 rejected");
     CHECK(sp_get(t, big, 0, NULL) == -1 && sp_del(t, big, 256, NULL) == -1);
 
+    /* putting the value already there: an update that hands back that same value (not to be retired) */
+    for (size_t i = 0; i < n; i += 97) {
+        uint64_t v = 0, old = 0;
+        CHECK(sp_get(t, ks[i].b, ks[i].len, &v) == 1, "get %zu", i);
+        CHECK(sp_put(t, ks[i].b, ks[i].len, v, &old) == 0 && old == v, "same value again %zu", i);
+    }
+    check_all(t, ks, n, absent, NA, "after same-value puts");
+
     /* updates: every key gets a new record */
     for (size_t i = 0; i < n; i += 3) {
         uint64_t old = 0;

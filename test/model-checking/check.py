@@ -56,8 +56,8 @@ WEAKENINGS = [
      "an update stores the value relaxed (the mirror of put.c's): the version is not written, so nothing else "
      "orders the record's contents before the value a reader may read"),
     ("quiesce-by-load", "update_lock.c", "src/node/layout.h",
-     "    while (__atomic_fetch_or(node_ulock(n), 0, __ATOMIC_SEQ_CST)) SP_CPU_RELAX();",
-     "    while (__atomic_load_n(node_ulock(n), __ATOMIC_ACQUIRE)) SP_CPU_RELAX();",
+     "    while (__atomic_fetch_or(node_ulock(n), 0, __ATOMIC_SEQ_CST)) vl_spin(&spins);",
+     "    while (__atomic_load_n(node_ulock(n), __ATOMIC_ACQUIRE)) vl_spin(&spins);",
      "node_leaf_quiesce reads the update lock with a load: it may see the lock free while an update that "
      "saw the old version is about to store (store buffering), and the update is lost"),
     ("ulock-give-relaxed", "update_lock.c", "src/node/layout.h",

@@ -19,8 +19,15 @@
 #define SP_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define SP_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+/* SP_YIELD gives the core to another thread: a waiter whose lock holder was preempted lets it run */
 #if defined(SP_NO_PAUSE)        /* test/model-checking: GenMC sees a spin loop only if its body does nothing */
 #  define SP_CPU_RELAX() ((void)0)
+#  define SP_YIELD()     ((void)0)
+#else
+#  include <sched.h>
+#  define SP_YIELD()     ((void)sched_yield())
+#endif
+#if defined(SP_NO_PAUSE)
 #elif defined(__x86_64__) || defined(__i386__)
 #  define SP_CPU_RELAX() __builtin_ia32_pause()
 #elif defined(__aarch64__)

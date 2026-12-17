@@ -9,6 +9,8 @@
  * the rest from the value. Every value is then a handle to a record that holds its key, and
  * key_of(value) returns that key.
  *   - A record's key must not change while its value is in the tree.
+ *   - key_of runs inside operations, at times under a node's lock. It must only read the key: no
+ *     signpost call, no waiting.
  *   - A record that an update replaced or a delete removed may still be read by operations in flight,
  *     and by threads that got its value. Hand it to sp_retire, which frees it once no operation or pin
  *     can see it.
@@ -45,7 +47,8 @@ void  sp_free(sp_t *t);
 int sp_get(sp_t *t, const void *key, size_t len, uint64_t *val);
 /*
  * insert or update: 1 inserted, 0 updated, -1 bad key. With key_of, key_of(val) must be this key.
- * An update puts the value it replaced in *old (old may be NULL). That value's record goes to sp_retire.
+ * An update puts the value it replaced in *old (old may be NULL). That value's record goes to sp_retire,
+ * unless it is val itself: putting the value already there returns 0 with *old == val.
  */
 int sp_put(sp_t *t, const void *key, size_t len, uint64_t val, uint64_t *old);
 /* remove: 1 removed (the value in *old, if old is not NULL), 0 not present, -1 bad key */
@@ -64,6 +67,9 @@ int sp_del(sp_t *t, const void *key, size_t len, uint64_t *old);
  *
  * It takes no lock, with one exception. A leaf whose latest inserts are not in key order yet is sorted
  * first, under that leaf's lock, and the scan never waits while it holds that lock.
+ *
+ * A scan is one operation: until it returns, nothing retired after it began is freed, in any tree, as
+ * with a pin. Scan a large range in parts of a few hundred values.
  */
 size_t sp_scan(sp_t *t, const void *from, size_t len, uint64_t *vals, size_t max);
 

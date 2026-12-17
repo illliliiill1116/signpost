@@ -186,9 +186,10 @@ static inline uint64_t *node_ulock(node_t *n) { return (uint64_t *)((char *)n + 
 /* take n's update lock (it is held for one store: spin) */
 static inline void node_ulock_take(node_t *n)
 {
-    uint64_t *u = node_ulock(n);
+    uint64_t *u     = node_ulock(n);
+    unsigned  spins = 0;
     while (__atomic_exchange_n(u, 1, __ATOMIC_SEQ_CST))
-        while (__atomic_load_n(u, __ATOMIC_RELAXED)) SP_CPU_RELAX();
+        while (__atomic_load_n(u, __ATOMIC_RELAXED)) vl_spin(&spins);
 }
 static inline void node_ulock_give(node_t *n) { __atomic_store_n(node_ulock(n), 0, __ATOMIC_RELEASE); }
 
@@ -201,7 +202,8 @@ static inline void node_ulock_give(node_t *n) { __atomic_store_n(node_ulock(n), 
 static inline void node_leaf_quiesce(node_t *n)
 {
     if (SP_RD(n->level) != 0) return;
-    while (__atomic_fetch_or(node_ulock(n), 0, __ATOMIC_SEQ_CST)) SP_CPU_RELAX();
+    unsigned spins = 0;
+    while (__atomic_fetch_or(node_ulock(n), 0, __ATOMIC_SEQ_CST)) vl_spin(&spins);
 }
 
 #endif
