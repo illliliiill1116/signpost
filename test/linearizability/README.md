@@ -6,7 +6,7 @@ It has two parts:
 
 | part | language | does |
 |---|---|---|
-| `history_recorder.c` | C, links `libsignpost.a` | runs the threads and writes down every operation on the watched keys: client, operation, key (an id; each key's bytes are listed once at the top), input, result, output, call time, return time |
+| `history_recorder.c` | C, links `libsignpost-internal.a` (it calls `sp_check`) | runs the threads and writes down every operation on the watched keys: client, operation, key (an id; each key's bytes are listed once at the top), input, result, output, call time, return time |
 | `checker/` | Go, [Porcupine](https://github.com/anishathalye/porcupine) | reads the history and decides, key by key, whether it is linearizable |
 
 Porcupine is a linearizability checker made for this: given operations with call and return times and a sequential model, it searches for a valid order of the moments (Wing & Gong, with Lowe's cache). Linearizability is a local property: a history is linearizable if the history of each key is. So the checker splits the history by key and checks every key on its own against a one-key model (absent, or present with a value), in parallel.

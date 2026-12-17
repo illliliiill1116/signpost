@@ -32,11 +32,12 @@ LDFLAGS := -pthread $(SAN)
 
 SRC   := $(shell find src -name "*.c")
 OBJ   := $(SRC:src/%.c=$(B)/%.o)
-LIB   := $(B)/libsignpost.a
+LIB   := $(B)/libsignpost.a            # for applications: only the API's names are global
+ILIB  := $(B)/libsignpost-internal.a   # for the tests and tools here, which call internals too
 TESTS := $(patsubst test/%.c,%,$(wildcard test/t_*.c))
 TBIN  := $(TESTS:%=$(B)/%)
 
-all: $(if $(OBJ),$(LIB)) $(TBIN)
+all: $(if $(OBJ),$(LIB) $(ILIB)) $(TBIN)
 
 $(B)/%.o: src/%.c | $(B)
 	@mkdir -p $(dir $@)
@@ -44,18 +45,27 @@ $(B)/%.o: src/%.c | $(B)
 
 # from scratch: `ar r` only adds and replaces, so the object of a source that is gone would stay in, and
 # the linker could take its old definitions over the current ones
-$(LIB): $(OBJ)
+$(ILIB): $(OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
-$(B)/t_%: test/t_%.c $(if $(OBJ),$(LIB)) | $(B)
-	$(CC) $(CFLAGS) $< $(if $(OBJ),$(LIB)) -o $@ $(LDFLAGS) -lm
+# One object linked from all the others, in which only the functions signpost.h declares stay global:
+# internal names (node_alloc, mem_stats, ...) cannot clash with an application's.
+$(LIB): $(OBJ) include/signpost.h
+	rm -f $@ $(B)/signpost.o
+	grep -o '\bsp_[a-z0-9_]*(' include/signpost.h | tr -d '(' | sort -u > $(B)/api.syms
+	$(LD) -r -o $(B)/signpost.o $(OBJ)
+	objcopy --keep-global-symbols=$(B)/api.syms $(B)/signpost.o
+	ar rcs $@ $(B)/signpost.o
 
-$(B)/bench: eval/bench.c eval/workload.h $(LIB) | $(B)
-	$(CC) $(CFLAGS) -Ieval eval/bench.c $(LIB) -o $@ $(LDFLAGS) -lm
+$(B)/t_%: test/t_%.c $(if $(OBJ),$(ILIB)) | $(B)
+	$(CC) $(CFLAGS) $< $(if $(OBJ),$(ILIB)) -o $@ $(LDFLAGS) -lm
 
-$(B)/eval: eval/eval.c eval/workload.h $(LIB) | $(B)
-	$(CC) $(CFLAGS) -Ieval eval/eval.c $(LIB) -o $@ $(LDFLAGS) -lm
+$(B)/bench: eval/bench.c eval/workload.h $(ILIB) | $(B)
+	$(CC) $(CFLAGS) -Ieval eval/bench.c $(ILIB) -o $@ $(LDFLAGS) -lm
+
+$(B)/eval: eval/eval.c eval/workload.h $(ILIB) | $(B)
+	$(CC) $(CFLAGS) -Ieval eval/eval.c $(ILIB) -o $@ $(LDFLAGS) -lm
 
 $(B):
 	mkdir -p $@
@@ -82,8 +92,8 @@ LINEARIZABILITY_CHURN   := 4
 LINEARIZABILITY_DIR     := build/linearizability
 LINEARIZABILITY_CHECKER := build/linearizability-checker
 
-$(B)/history_recorder: test/linearizability/history_recorder.c test/test.h $(LIB) | $(B)
-	$(CC) $(CFLAGS) -Itest $< $(LIB) -o $@ $(LDFLAGS) -lm
+$(B)/history_recorder: test/linearizability/history_recorder.c test/test.h $(ILIB) | $(B)
+	$(CC) $(CFLAGS) -Itest $< $(ILIB) -o $@ $(LDFLAGS) -lm
 
 $(LINEARIZABILITY_CHECKER): test/linearizability/checker/main.go test/linearizability/checker/go.mod
 	cd test/linearizability/checker && go test -count=1 . && go build -o $(CURDIR)/$@ .

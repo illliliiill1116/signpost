@@ -11,7 +11,8 @@ Then compile against `include/` and link the library and pthreads:
 
     cc -O2 -Isignpost/include app.c signpost/build/release/libsignpost.a -lpthread
 
-The release build uses `-march=native`, so the library runs on the kind of CPU it was built on. The hint
+Only the functions in `signpost.h` are global in the library, so its internal names cannot clash with
+yours. The release build uses `-march=native`, so the library runs on the kind of CPU it was built on. The hint
 model and a few parameters are chosen at compile time ([src/base/config.h](../src/base/config.h)). The
 defaults are what the README's benchmarks were measured with.
 

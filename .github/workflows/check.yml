@@ -1,0 +1,24 @@
+# make quick on every push and pull request: debug and ThreadSanitizer builds, four feature sets
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: GCC version
+        run: gcc --version | head -1
+      # ThreadSanitizer cannot map its shadow memory under the kernel's default address randomness
+      - name: Fewer random address bits
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: make quick
+        run: make quick
+      - name: The library exports only the API
+        run: |
+          make build/release/libsignpost.a
+          nm -g --defined-only build/release/libsignpost.a | awk 'NF == 3 { print $3 }' | sort > exported
+          diff exported build/release/api.syms

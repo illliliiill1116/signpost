@@ -1,5 +1,7 @@
 # signpost
 
+[![check](https://github.com/illliliiill1116/signpost/actions/workflows/check.yml/badge.svg)](https://github.com/illliliiill1116/signpost/actions/workflows/check.yml)
+
 A concurrent B+-tree that guesses where a key is, then checks.
 
 A hint model guesses the leaf each operation starts from, not the key's place in it. A leaf finds a key
@@ -226,7 +228,7 @@ Each directory depends only on the ones above it in this list.
 | `src/base/` | configuration, key type, version lock, atomics helpers | nothing |
 | `src/node/` | node layout and in-node operations (search, insert, shift, split) | base |
 | `src/mem/` | type-stable node arena and epoch-based reclamation | base, node |
-| `src/hint/` | hint interface (`hint.h`) and the models behind it (`models/`), [how to add one](src/hint/README.md) | base, node |
+| `src/hint/` | hint interface (`hint.h`) and the models behind it (`models/`), [how to add one](src/hint/README.md) | base, node, mem |
 | `src/tree/` | the index itself: `tree.c` create/destroy, `walk.h` descent and hint landing, `get.c` `put.c` `del.c` `scan.c`, `smo.h` `split.c` `shift.c` structure changes, `check.c` invariant checker | all of the above |
 | `include/` | the public API, `signpost.h` | |
 | `eval/` | hint evaluation: scenarios, scoring standard, regression baseline (`make eval`) | all of the above |

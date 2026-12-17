@@ -31,10 +31,16 @@
  * Pins. sp_pin is an enter the user holds (ebr_pin), and pins nest. While a thread is pinned
  * (EBR_PINNED), its operations neither enter nor exit: the pin's enter protects them.
  *
+ * Work at exit. A retire inside an operation may come under node locks, and a lock is held for well
+ * under a microsecond (base/lock.h). So there it only queues. Freeing a bucket whose grace period is
+ * over, and the attempt every SP_EBR_SCAN retires to advance the epoch and reclaim, wait for the
+ * operation's exit (EBR_RECLAIM). An old bucket that a new retire falls into meanwhile takes the new
+ * epoch, so it is freed later, which is safe.
+ *
  * Records. A record from sp_retire is freed by the user's function, which may be slow or call signpost
- * itself. So it never runs where a reclaim happens to be (that may be inside an operation, under node
- * locks): a record whose grace period is over waits (EBR_READY) until its thread is outside (the end
- * of ebr_exit or ebr_unpin, sp_retire outside an operation, ebr_quiesce, thread exit).
+ * itself. So it runs only while its thread is outside: a record whose grace period is over waits
+ * (EBR_READY) until the end of ebr_exit or ebr_unpin, sp_retire outside an operation, ebr_quiesce, or
+ * thread exit.
  *
  * Rules
  *   node_alloc    returns a private node: unlocked, level SP_LEVEL_DEAD, owner 0,
@@ -127,7 +133,7 @@ typedef struct {
 
 /* Defer `fn(p)` until no operation that was running now can still hold `p`.
    For memory that is not a node (nodes have node_retire). The caller need not be inside an operation.
-   fn may run inside any operation, under node locks: it must only free. */
+   fn runs outside any operation of this thread ("Work at exit"), but it must only free. */
 void ebr_retire(void *p, void (*fn)(void *));
 /* the same for `fn(val)`: a value that names memory (sp_retire's records). fn runs outside ("Records") */
 void ebr_retire_val(uint64_t val, void (*fn)(uint64_t));
@@ -135,8 +141,9 @@ void ebr_retire_val(uint64_t val, void (*fn)(uint64_t));
 extern uint64_t           ebr_epoch;
 extern __thread ebr_slot_t *ebr_my_slot;
 /* what an exit must look at, one word so that the common exit tests once */
-enum { EBR_PINNED = 1,      /* inside sp_pin: operations neither enter nor exit */
-       EBR_READY  = 2 };    /* records past their grace period wait to be freed ("Records") */
+enum { EBR_PINNED  = 1,     /* inside sp_pin: operations neither enter nor exit */
+       EBR_READY   = 2,     /* records past their grace period wait to be freed ("Records") */
+       EBR_RECLAIM = 4 };   /* frees or a reclaim wait for the exit ("Work at exit") */
 extern __thread unsigned    ebr_attn;
 ebr_slot_t *ebr_register(void);
 void        ebr_exit_slow(void);

@@ -82,10 +82,16 @@ static void free_ready(void)
     }
 }
 
+static void reclaim(tl_t *local);
+
 void ebr_exit_slow(void)
 {
     if (ebr_attn & EBR_PINNED) return;
     __atomic_store_n(&ebr_my_slot->state, 0, __ATOMIC_RELEASE);
+    if (ebr_attn & EBR_RECLAIM) {
+        ebr_attn &= ~(unsigned)EBR_RECLAIM;
+        reclaim(self());
+    }
     free_ready();
 }
 
@@ -180,11 +186,19 @@ static void reclaim(tl_t *local)
     adopt_orphans(now);
 }
 
+/* the work a retire may do: now when outside, at the exit when inside (mem.h, "Work at exit") */
+static inline int defer_work(void)
+{
+    if (!ebr_inside()) return 0;
+    ebr_attn |= EBR_RECLAIM;
+    return 1;
+}
+
 static inline void scan_tick(tl_t *local)
 {
     if (++local->since_scan >= SP_EBR_SCAN) {
         local->since_scan = 0;
-        reclaim(local);
+        if (!defer_work()) reclaim(local);
     }
 }
 
@@ -196,7 +210,7 @@ static void retire_item(garb_t *item)
     tl_t     *local  = self();
     uint64_t  epoch  = retire_epoch();
     gbucket_t *bucket = &local->garbage[epoch % 3];
-    if (bucket->head && bucket->ep != epoch) {         /* older by a multiple of 3 epochs: long safe */
+    if (bucket->head && bucket->ep != epoch && !defer_work()) {   /* older by a multiple of 3 epochs: long safe */
         garb_t *items = bucket->head;
         bucket->head = NULL;
         free_garbage(items);
@@ -267,7 +281,7 @@ void node_retire(node_t *n)
     tl_t    *local  = self();
     uint64_t epoch  = retire_epoch();
     limbo_t *bucket = &local->limbo[epoch % 3];
-    if (bucket->head && bucket->ep != epoch) {         /* older by a multiple of 3 epochs: long safe */
+    if (bucket->head && bucket->ep != epoch && !defer_work()) {   /* older by a multiple of 3 epochs: long safe */
         node_t *nodes = bucket->head;
         bucket->head = NULL;
         free_list(nodes);
