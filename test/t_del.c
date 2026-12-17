@@ -284,7 +284,8 @@ static void window(int strings, int down)
 /* ---- window threads ---- */
 
 #define WT_STABLE 64                    /* keys 0..63 and the 64 above the slide never change */
-#define WT_WINDOW 6000                  /* each thread's */
+#define WT_WINDOW 20000                 /* all threads': more leaves than one level-1 node holds, so
+                                           level-1 nodes empty and go even when one thread runs ahead */
 
 typedef struct {
     sp_t *t;
